@@ -19,6 +19,7 @@
 #include <system_ability.h>
 
 #include "common/include/task_scheduler.h"
+#include "dm_common.h"
 #include "session/screen/include/screen_session.h"
 #include "zidl/screen_session_manager_stub.h"
 #include "client_agent_container.h"
@@ -39,6 +40,8 @@ class AppAnrListener : public AppExecFwk::IAppDebugListener {
 public:
     void OnAppDebugStarted(const std::vector<AppExecFwk::AppDebugInfo> &debugInfos) override;
     void OnAppDebugStoped(const std::vector<AppExecFwk::AppDebugInfo> &debugInfos) override;
+
+    sptr<IRemoteObject> ASObject() override;
 };
 
 class ScreenSessionManager : public SystemAbility, public ScreenSessionManagerStub, public IScreenChangeListener {
@@ -215,7 +218,9 @@ public:
     uint32_t GetCurvedCompressionArea() override;
     ScreenProperty GetPhyScreenProperty(ScreenId screenId) override;
     void SetScreenPrivacyState(bool hasPrivate) override;
-
+    void UpdateAvailableArea(ScreenId screenId, DMRect area) override;
+    DMError GetAvailableArea(DisplayId displayId, DMRect& area) override;
+    void NotifyAvailableAreaChanged(DMRect area);
 protected:
     ScreenSessionManager();
     virtual ~ScreenSessionManager() = default;
