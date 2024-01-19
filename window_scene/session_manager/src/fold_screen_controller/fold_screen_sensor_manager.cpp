@@ -128,14 +128,10 @@ void FoldScreenSensorManager::HandlePostureData(const SensorEvent * const event)
         WLOGFI("SensorEvent dataLen less than posture data size.");
         return;
     }
-    if (foldScreenPolicy_ != nullptr && foldScreenPolicy_->lockDisplayStatus_ == true) {
-        WLOGFI("SensorEvent display status is locked.");
-        return;
-    }
     PostureData *postureData = reinterpret_cast<PostureData *>(event[SENSOR_EVENT_FIRST_DATA].data);
     globalAngle = (*postureData).angle;
-    if (std::isless(globalAngle, ANGLE_MIN_VAL) || std::isgreater(globalAngle, ANGLE_MAX_VAL)) {
-        WLOGFE("Invalid angle value, angle is %{public}f.", globalAngle);
+    if (std::isless(globalAngle, ANGLE_MIN_VAL) || std::isgreater(globalAngle, ANGLE_MAX_VAL) || globalHall == USHRT_MAX) {
+        WLOGFE("Invalid value, hall value is: %{public}u, angle value is: %{public}f.", globalHall, globalAngle);
         return;
     }
     WLOGFD("angle value in PostureData is: %{public}f.", globalAngle);
@@ -156,11 +152,6 @@ void FoldScreenSensorManager::HandleHallData(const SensorEvent * const event)
         WLOGFI("SensorEvent dataLen less than hall data size.");
         return;
     }
-    if (foldScreenPolicy_ != nullptr && foldScreenPolicy_->lockDisplayStatus_ == true) {
-        WLOGFI("SensorEvent display status is locked.");
-        return;
-    }
-
     ExtHallData *extHallData = reinterpret_cast<ExtHallData *>(event[SENSOR_EVENT_FIRST_DATA].data);
     uint16_t flag = (uint16_t)(*extHallData).flag;
     if (!(flag & (1 << 1))) {
@@ -168,6 +159,10 @@ void FoldScreenSensorManager::HandleHallData(const SensorEvent * const event)
         return;
     }
     globalHall = (uint16_t)(*extHallData).hall;
+    if (std::isless(globalAngle, ANGLE_MIN_VAL) || std::isgreater(globalAngle, ANGLE_MAX_VAL) || globalHall == USHRT_MAX) {
+        WLOGFE("Invalid value, hall value is: %{public}u, angle value is: %{public}f.", globalHall, globalAngle);
+        return;
+    }
     WLOGFI("hall value is: %{public}u, angle value is: %{public}f", globalHall, globalAngle);
     HandleSensorData(globalAngle, globalHall);
 }
@@ -190,7 +185,7 @@ void FoldScreenSensorManager::HandleSensorData(float angle, int hall)
             foldScreenPolicy_->SetFoldStatus(mState_);
         }
         ScreenSessionManager::GetInstance().NotifyFoldStatusChanged(mState_);
-        if (foldScreenPolicy_ != nullptr) {
+        if (foldScreenPolicy_ != nullptr && foldScreenPolicy_->lockDisplayStatus_ != true) {
             foldScreenPolicy_->SendSensorResult(mState_);
         }
     }
