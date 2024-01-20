@@ -43,6 +43,7 @@ if (!ispreview) {
 
     include_dirs = [
       "include",
+      "../utils/include",
       "${graphic_base_path}/graphic_2d/rosen/modules/platform/utils",
       "${graphic_base_path}/graphic_2d/rosen/modules/platform/ipc_core",
       "${graphic_base_path}/graphic_2d/rosen/modules/platform/image_native",
@@ -85,7 +86,6 @@ if (!ispreview) {
       "ace_engine:ace_uicontent",
       "graphic_2d:librender_service_client",
       "hilog:libhilog",
-      "previewer:ide_extension",
     ]
 
     cflags = [ "-std=c++11" ]
@@ -131,6 +131,7 @@ if (!ispreview) {
     deps = [
       ":previewer_window",
       "${graphic_base_path}/graphic_2d/rosen/modules/platform:utils",
+      "${window_base_path}/window_scene/interfaces/innerkits:libwsutils",
     ]
 
     external_deps = [
