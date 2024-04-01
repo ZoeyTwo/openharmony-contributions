@@ -270,7 +270,7 @@ void DualDisplayDevicePolicy::ChangeScreenDisplayModeToMain(sptr<ScreenSession> 
             screenId_ = SCREEN_ID_FULL;
             ScreenSessionManager::GetInstance().SetKeyguardDrawnDoneFlag(false);
             ScreenSessionManager::GetInstance().SetScreenPower(ScreenPowerStatus::POWER_STATUS_OFF,
-                PowerStateChangeReason::POWER_BUTTON);
+                PowerStateChangeReason::STATE_CHANGE_REASON_DISPLAY_SWITCH);
         };
         screenPowerTaskScheduler_->PostAsyncTask(taskScreenOnMainOff, "screenOnMainOffTask");
         SendPropertyChangeResult(screenSession, SCREEN_ID_MAIN, ScreenPropertyChangeReason::FOLD_SCREEN_FOLDING);
@@ -280,7 +280,7 @@ void DualDisplayDevicePolicy::ChangeScreenDisplayModeToMain(sptr<ScreenSession> 
             screenId_ = SCREEN_ID_MAIN;
             ScreenSessionManager::GetInstance().SetKeyguardDrawnDoneFlag(false);
             ScreenSessionManager::GetInstance().SetScreenPower(ScreenPowerStatus::POWER_STATUS_ON,
-                PowerStateChangeReason::POWER_BUTTON);
+                PowerStateChangeReason::STATE_CHANGE_REASON_DISPLAY_SWITCH);
             PowerMgr::PowerMgrClient::GetInstance().RefreshActivity();
         };
         screenPowerTaskScheduler_->PostAsyncTask(taskScreenOnMainOn, "screenOnMainOnTask");
@@ -288,15 +288,19 @@ void DualDisplayDevicePolicy::ChangeScreenDisplayModeToMain(sptr<ScreenSession> 
         WLOGFI("IsScreenOn is false, begin.");
         // off full screen
         auto taskScreenOffMainOff = [=] {
-            WLOGFI("ChangeScreenDisplayModeToMain: IsScreenOn is false, screenIdMain OFF.");
+            WLOGFI("ChangeScreenDisplayModeToMain: IsScreenOn is false, screenIdFull OFF.");
             screenId_ = SCREEN_ID_FULL;
             ScreenSessionManager::GetInstance().SetKeyguardDrawnDoneFlag(false);
             ScreenSessionManager::GetInstance().SetScreenPower(ScreenPowerStatus::POWER_STATUS_OFF,
-                PowerStateChangeReason::POWER_BUTTON);
+                PowerStateChangeReason::STATE_CHANGE_REASON_DISPLAY_SWITCH);
         };
         screenPowerTaskScheduler_->PostAsyncTask(taskScreenOffMainOff, "screenOffMainOffTask");
         SendPropertyChangeResult(screenSession, SCREEN_ID_MAIN, ScreenPropertyChangeReason::FOLD_SCREEN_FOLDING);
-        screenId_ = SCREEN_ID_MAIN;
+        auto taskScreenOnMainChangeScreenId = [=] {
+            WLOGFI("ChangeScreenDisplayModeToMain: IsScreenOn is false, Change ScreenId to Main.");
+            screenId_ = SCREEN_ID_MAIN;
+        };
+        screenPowerTaskScheduler_->PostAsyncTask(taskScreenOnMainChangeScreenId, "taskScreenOnMainChangeScreenId");
     }
 }
 
@@ -318,7 +322,7 @@ void DualDisplayDevicePolicy::ChangeScreenDisplayModeToFull(sptr<ScreenSession> 
             screenId_ = SCREEN_ID_MAIN;
             ScreenSessionManager::GetInstance().SetKeyguardDrawnDoneFlag(false);
             ScreenSessionManager::GetInstance().SetScreenPower(ScreenPowerStatus::POWER_STATUS_OFF,
-                PowerStateChangeReason::POWER_BUTTON);
+                PowerStateChangeReason::STATE_CHANGE_REASON_DISPLAY_SWITCH);
         };
         screenPowerTaskScheduler_->PostAsyncTask(taskScreenOnFullOff, "screenOnFullOffTask");
         SendPropertyChangeResult(screenSession, SCREEN_ID_FULL, ScreenPropertyChangeReason::FOLD_SCREEN_EXPAND);
@@ -328,7 +332,7 @@ void DualDisplayDevicePolicy::ChangeScreenDisplayModeToFull(sptr<ScreenSession> 
             screenId_ = SCREEN_ID_FULL;
             ScreenSessionManager::GetInstance().SetKeyguardDrawnDoneFlag(false);
             ScreenSessionManager::GetInstance().SetScreenPower(ScreenPowerStatus::POWER_STATUS_ON,
-                PowerStateChangeReason::POWER_BUTTON);
+                PowerStateChangeReason::STATE_CHANGE_REASON_DISPLAY_SWITCH);
             PowerMgr::PowerMgrClient::GetInstance().RefreshActivity();
         };
         screenPowerTaskScheduler_->PostAsyncTask(taskScreenOnFullOn, "screenOnFullOnTask");
@@ -340,14 +344,17 @@ void DualDisplayDevicePolicy::ChangeScreenDisplayModeToFull(sptr<ScreenSession> 
             screenId_ = SCREEN_ID_MAIN;
             ScreenSessionManager::GetInstance().SetKeyguardDrawnDoneFlag(false);
             ScreenSessionManager::GetInstance().SetScreenPower(ScreenPowerStatus::POWER_STATUS_OFF,
-                PowerStateChangeReason::POWER_BUTTON);
+                PowerStateChangeReason::STATE_CHANGE_REASON_DISPLAY_SWITCH);
         };
         screenPowerTaskScheduler_->PostAsyncTask(taskScreenOffFullOff, "screenOffFullOffTask");
         SendPropertyChangeResult(screenSession, SCREEN_ID_FULL, ScreenPropertyChangeReason::FOLD_SCREEN_EXPAND);
         // on full screen
-        screenId_ = SCREEN_ID_FULL;
-        WLOGFI("IsScreenOn is false, screenIdFull ON (WakeupDevice).");
-        PowerMgr::PowerMgrClient::GetInstance().WakeupDevice();
+        auto taskScreenOnFullOn = [=] {
+            WLOGFI("ChangeScreenDisplayModeToFull: IsScreenOn is false, screenIdFull ON (WakeupDevice).");
+            screenId_ = SCREEN_ID_FULL;
+            PowerMgr::PowerMgrClient::GetInstance().WakeupDevice();
+        };
+        screenPowerTaskScheduler_->PostAsyncTask(taskScreenOnFullOn, "screenOnFullOnTask");
     }
 }
 
