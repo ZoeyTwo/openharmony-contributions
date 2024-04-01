@@ -23,6 +23,7 @@
 #include <unique_fd.h>
 
 #include <hitrace_meter.h>
+#include <ipc_skeleton.h>
 #include <parameter.h>
 #include <parameters.h>
 #include <system_ability_definition.h>
@@ -41,14 +42,18 @@
 #include "screen_rotation_property.h"
 #include "screen_sensor_connector.h"
 #include "screen_setting_helper.h"
+#include "screen_session_dumper.h"
+#include "mock_session_manager_service.h"
 
 namespace OHOS::Rosen {
 namespace {
 constexpr HiviewDFX::HiLogLabel LABEL = { LOG_CORE, HILOG_DOMAIN_WINDOW, "ScreenSessionManager" };
 const std::string SCREEN_SESSION_MANAGER_THREAD = "OS_ScreenSessionManager";
+const std::string SCREEN_SESSION_MANAGER_SCREEN_POWER_THREAD = "OS_ScreenSessionManager_ScreenPower";
 const std::string SCREEN_CAPTURE_PERMISSION = "ohos.permission.CAPTURE_SCREEN";
 const std::string BOOTEVENT_BOOT_COMPLETED = "bootevent.boot.completed";
-const int SLEEP_US = 48 * 1000; // 48ms
+const int32_t SLEEP_10_MS = 10 * 1000; // 10ms
+const int32_t CV_WAIT_MS = 300;
 const std::u16string DEFAULT_USTRING = u"error";
 const std::string DEFAULT_STRING = "error";
 const std::string ARG_DUMP_HELP = "-h";
@@ -56,11 +61,30 @@ const std::string ARG_DUMP_ALL = "-a";
 const std::string ARG_DUMP_SCREEN = "-s";
 const std::string ARG_FOLD_DISPLAY_FULL = "-f";
 const std::string ARG_FOLD_DISPLAY_MAIN = "-m";
+const std::string STATUS_FOLD_HALF = "-z";
+const std::string STATUS_EXPAND = "-y";
+const std::string STATUS_FOLD = "-p";
 const std::string ARG_LOCK_FOLD_DISPLAY_STATUS = "-l";
 const std::string ARG_UNLOCK_FOLD_DISPLAY_STATUS = "-u";
 const ScreenId SCREEN_ID_FULL = 0;
 const ScreenId SCREEN_ID_MAIN = 5;
+constexpr int32_t INVALID_UID = -1;
+constexpr int32_t INVALID_USERID = -1;
+constexpr int32_t BASE_USER_RANGE = 200000;
+static bool g_foldScreenFlag = system::GetParameter("const.window.foldscreen.type", "") != "";
 } // namespace
+
+// based on the bundle_util
+inline int32_t GetUserIdByCallingUid()
+{
+    int32_t uid = IPCSkeleton::GetCallingUid();
+    WLOGFD("get calling uid(%{public}d)", uid);
+    if (uid <= INVALID_UID) {
+        WLOGFE("uid is illegal: %{public}d", uid);
+        return INVALID_USERID;
+    }
+    return uid / BASE_USER_RANGE;
+}
 
 WM_IMPLEMENT_SINGLE_INSTANCE(ScreenSessionManager)
 
@@ -72,13 +96,13 @@ ScreenSessionManager::ScreenSessionManager()
 {
     LoadScreenSceneXml();
     taskScheduler_ = std::make_shared<TaskScheduler>(SCREEN_SESSION_MANAGER_THREAD);
+    screenPowerTaskScheduler_ = std::make_shared<TaskScheduler>(SCREEN_SESSION_MANAGER_SCREEN_POWER_THREAD);
     screenCutoutController_ = new (std::nothrow) ScreenCutoutController();
     sessionDisplayPowerController_ = new SessionDisplayPowerController(mutex_,
         std::bind(&ScreenSessionManager::NotifyDisplayStateChange, this,
             std::placeholders::_1, std::placeholders::_2, std::placeholders::_3, std::placeholders::_4));
-    bool foldScreenFlag = system::GetParameter("const.window.foldscreen.type", "") != "";
-    if (foldScreenFlag) {
-        foldScreenController_ = new (std::nothrow) FoldScreenController(displayInfoMutex_);
+    if (g_foldScreenFlag) {
+        foldScreenController_ = new (std::nothrow) FoldScreenController(displayInfoMutex_, screenPowerTaskScheduler_);
         foldScreenController_->SetOnBootAnimation(true);
         rsInterface_.SetScreenCorrection(SCREEN_ID_FULL, ScreenRotation::ROTATION_270);
         SetFoldScreenPowerInit([&]() {
@@ -134,6 +158,11 @@ void ScreenSessionManager::Init()
         WLOGFW("Add thread %{public}s to watchdog failed.", SCREEN_SESSION_MANAGER_THREAD.c_str());
     }
 
+    if (HiviewDFX::Watchdog::GetInstance().AddThread(
+        SCREEN_SESSION_MANAGER_SCREEN_POWER_THREAD, screenPowerTaskScheduler_->GetEventHandler(), interval)) {
+        WLOGFW("Add thread %{public}s to watchdog failed.", SCREEN_SESSION_MANAGER_SCREEN_POWER_THREAD.c_str());
+    }
+
     RegisterScreenChangeListener();
 
     bool isPcDevice = system::GetParameter("const.product.devicetype", "unknown") == "2in1";
@@ -146,15 +175,15 @@ void ScreenSessionManager::Init()
 
 void ScreenSessionManager::OnStart()
 {
-    WLOGFI("begin");
+    WLOGFI("DMS SA OnStart");
     Init();
     sptr<ScreenSessionManager> dms(this);
     dms->IncStrongRef(nullptr);
     if (!Publish(dms)) {
-        WLOGFE("Publish failed");
+        WLOGFE("Publish DMS failed");
         return;
     }
-    WLOGFI("end");
+    WLOGFI("DMS SA OnStart end");
 }
 
 DMError ScreenSessionManager::RegisterDisplayManagerAgent(
@@ -167,7 +196,7 @@ DMError ScreenSessionManager::RegisterDisplayManagerAgent(
     }
     if (type < DisplayManagerAgentType::DISPLAY_POWER_EVENT_LISTENER
         || type > DisplayManagerAgentType::DISPLAY_MODE_CHANGED_LISTENER) {
-        WLOGFE("SCB:DisplayManagerAgentType: %{public}u", static_cast<uint32_t>(type));
+        WLOGFE("DisplayManagerAgentType: %{public}u", static_cast<uint32_t>(type));
         return DMError::DM_ERROR_INVALID_PARAM;
     }
     if ((displayManagerAgent == nullptr) || (displayManagerAgent->AsObject() == nullptr)) {
@@ -209,7 +238,7 @@ void ScreenSessionManager::ConfigureScreenScene()
     auto stringConfig = ScreenSceneConfig::GetStringConfig();
     if (numbersConfig.count("dpi") != 0) {
         uint32_t densityDpi = static_cast<uint32_t>(numbersConfig["dpi"][0]);
-        WLOGFD("densityDpi = %u", densityDpi);
+        WLOGFI("densityDpi = %u", densityDpi);
         if (densityDpi >= DOT_PER_INCH_MINIMUM_VALUE && densityDpi <= DOT_PER_INCH_MAXIMUM_VALUE) {
             isDensityDpiLoad_ = true;
             defaultDpi = densityDpi;
@@ -232,7 +261,12 @@ void ScreenSessionManager::ConfigureScreenScene()
     if (stringConfig.count("defaultDisplayCutoutPath") != 0) {
         std::string defaultDisplayCutoutPath = static_cast<std::string>(stringConfig["defaultDisplayCutoutPath"]);
         WLOGFD("defaultDisplayCutoutPath = %{public}s.", defaultDisplayCutoutPath.c_str());
-        ScreenSceneConfig::SetCutoutSvgPath(defaultDisplayCutoutPath);
+        ScreenSceneConfig::SetCutoutSvgPath(GetDefaultScreenId(), defaultDisplayCutoutPath);
+    }
+    if (stringConfig.count("subDisplayCutoutPath") != 0) {
+        std::string subDisplayCutoutPath = static_cast<std::string>(stringConfig["subDisplayCutoutPath"]);
+        WLOGFD("subDisplayCutoutPath = %{public}s.", subDisplayCutoutPath.c_str());
+        ScreenSceneConfig::SetSubCutoutSvgPath(subDisplayCutoutPath);
     }
     ConfigureWaterfallDisplayCompressionParams();
 
@@ -255,12 +289,26 @@ void ScreenSessionManager::ConfigureWaterfallDisplayCompressionParams()
 
 void ScreenSessionManager::RegisterScreenChangeListener()
 {
-    WLOGFD("Register screen change listener.");
+    WLOGFI("Register screen change listener.");
     auto res = rsInterface_.SetScreenChangeCallback(
         [this](ScreenId screenId, ScreenEvent screenEvent) { OnScreenChange(screenId, screenEvent); });
     if (res != StatusCode::SUCCESS) {
         auto task = [this]() { RegisterScreenChangeListener(); };
         taskScheduler_->PostAsyncTask(task, "RegisterScreenChangeListener", 50); // Retry after 50 ms.
+    }
+}
+
+void ScreenSessionManager::RegisterRefreshRateChangeListener()
+{
+    static bool isRegisterRefreshRateListener = false;
+    if (!isRegisterRefreshRateListener) {
+        auto res = rsInterface_.RegisterHgmRefreshRateModeChangeCallback(
+            [this](int32_t refreshRateModeName) { OnHgmRefreshRateChange(refreshRateModeName); });
+        if (res != StatusCode::SUCCESS) {
+            WLOGFE("Register refresh rate mode change listener failed.");
+        } else {
+            isRegisterRefreshRateListener = true;
+        }
     }
 }
 
@@ -290,7 +338,7 @@ void ScreenSessionManager::OnVirtualScreenChange(ScreenId screenId, ScreenEvent 
 
 void ScreenSessionManager::FreeDisplayMirrorNodeInner(const sptr<ScreenSession> mirrorSession)
 {
-    bool phyMirrorEnable = system::GetParameter("persist.display.mirror.enabled", "0") == "1";
+    bool phyMirrorEnable = system::GetParameter("const.product.devicetype", "unknown") == "phone";
     if (mirrorSession == nullptr || !phyMirrorEnable) {
         return;
     }
@@ -309,7 +357,7 @@ void ScreenSessionManager::FreeDisplayMirrorNodeInner(const sptr<ScreenSession> 
 void ScreenSessionManager::OnScreenChange(ScreenId screenId, ScreenEvent screenEvent)
 {
     WLOGFI("screenId: %{public}" PRIu64 " screenEvent: %{public}d", screenId, static_cast<int>(screenEvent));
-    bool phyMirrorEnable = system::GetParameter("persist.display.mirror.enabled", "0") == "1";
+    bool phyMirrorEnable = system::GetParameter("const.product.devicetype", "unknown") == "phone";
     auto screenSession = GetOrCreateScreenSession(screenId);
     if (!screenSession) {
         WLOGFE("screenSession is nullptr");
@@ -333,9 +381,15 @@ void ScreenSessionManager::OnScreenChange(ScreenId screenId, ScreenEvent screenE
             clientProxy_->OnScreenConnectionChanged(screenId, ScreenEvent::CONNECTED,
                 screenSession->GetRSScreenId(), screenSession->GetName());
         }
+        if (screenSession->GetVirtualScreenFlag() == VirtualScreenFlag::CAST) {
+            NotifyScreenConnected(screenSession->ConvertToScreenInfo());
+        }
         return;
     }
     if (screenEvent == ScreenEvent::DISCONNECTED) {
+        if (screenSession->GetVirtualScreenFlag() == VirtualScreenFlag::CAST) {
+            NotifyScreenDisconnected(screenSession->GetScreenId());
+        }
         if (phyMirrorEnable) {
             FreeDisplayMirrorNodeInner(screenSession);
         }
@@ -354,12 +408,32 @@ void ScreenSessionManager::OnScreenChange(ScreenId screenId, ScreenEvent screenE
     }
 }
 
+void ScreenSessionManager::OnHgmRefreshRateChange(int32_t refreshRateModeName)
+{
+    GetDefaultScreenId();
+    WLOGFI("Set refreshRateModeName: %{public}d, defaultscreenid: %{public}" PRIu64"",
+        refreshRateModeName, defaultScreenId_);
+    uint32_t refreshRate;
+    if (refreshRateModeName == -1) {
+        refreshRate = static_cast<uint32_t>(MaxRefreshrate::MAX_REFRESHRATE_120);
+    } else {
+        refreshRate = static_cast<uint32_t>(refreshRateModeName);
+    }
+    sptr<ScreenSession> screenSession = GetScreenSession(defaultScreenId_);
+    if (screenSession) {
+        screenSession->UpdateRefreshRate(refreshRate);
+    } else {
+        WLOGFE("Get default screen session failed.");
+    }
+    return;
+}
+
 sptr<ScreenSession> ScreenSessionManager::GetScreenSession(ScreenId screenId) const
 {
     std::lock_guard<std::recursive_mutex> lock(screenSessionMapMutex_);
     auto iter = screenSessionMap_.find(screenId);
     if (iter == screenSessionMap_.end()) {
-        WLOGFD("Error found screen session with id: %{public}" PRIu64"", screenId);
+        WLOGFI("Error found screen session with id: %{public}" PRIu64"", screenId);
         return nullptr;
     }
     return iter->second;
@@ -386,23 +460,25 @@ sptr<DisplayInfo> ScreenSessionManager::GetDefaultDisplayInfo()
 
 sptr<DisplayInfo> ScreenSessionManager::GetDisplayInfoById(DisplayId displayId)
 {
+    WLOGFD("GetDisplayInfoById enter, displayId: %{public}" PRIu64" ", displayId);
     std::lock_guard<std::recursive_mutex> lock(screenSessionMapMutex_);
     for (auto sessionIt : screenSessionMap_) {
         auto screenSession = sessionIt.second;
         if (screenSession == nullptr) {
-            WLOGFE("GetDisplayInfoById screenSession is nullptr, ScreenId: %{public}" PRIu64 "", sessionIt.first);
+            WLOGFI("GetDisplayInfoById screenSession is nullptr, ScreenId: %{public}" PRIu64 "", sessionIt.first);
             continue;
         }
         sptr<DisplayInfo> displayInfo = screenSession->ConvertToDisplayInfo();
         if (displayInfo == nullptr) {
-            WLOGFE("ConvertToDisplayInfo error, displayInfo is nullptr.");
+            WLOGFI("ConvertToDisplayInfo error, displayInfo is nullptr.");
             continue;
         }
         if (displayId == displayInfo->GetDisplayId()) {
+            WLOGFD("GetDisplayInfoById success");
             return displayInfo;
         }
     }
-    WLOGFE("SCB: ScreenSessionManager::GetDisplayInfoById failed.");
+    WLOGFE("GetDisplayInfoById failed.");
     return nullptr;
 }
 
@@ -412,24 +488,25 @@ sptr<DisplayInfo> ScreenSessionManager::GetDisplayInfoByScreen(ScreenId screenId
     for (auto sessionIt : screenSessionMap_) {
         auto screenSession = sessionIt.second;
         if (screenSession == nullptr) {
-            WLOGFE("GetDisplayInfoByScreen screenSession is nullptr, ScreenId:%{public}" PRIu64"", sessionIt.first);
+            WLOGFI("GetDisplayInfoByScreen screenSession is nullptr, ScreenId:%{public}" PRIu64"", sessionIt.first);
             continue;
         }
         sptr<DisplayInfo> displayInfo = screenSession->ConvertToDisplayInfo();
         if (displayInfo == nullptr) {
-            WLOGFE("GetDisplayInfoByScreen error, displayInfo is nullptr.");
+            WLOGFI("GetDisplayInfoByScreen error, displayInfo is nullptr.");
             continue;
         }
         if (screenId == displayInfo->GetScreenId()) {
             return displayInfo;
         }
     }
-    WLOGFE("SCB: ScreenSessionManager::GetDisplayInfoByScreen failed.");
+    WLOGFE("GetDisplayInfoByScreen failed.");
     return nullptr;
 }
 
 std::vector<DisplayId> ScreenSessionManager::GetAllDisplayIds()
 {
+    WLOGFI("GetAllDisplayIds enter");
     std::vector<DisplayId> res;
     std::lock_guard<std::recursive_mutex> lock(screenSessionMapMutex_);
     for (auto sessionIt : screenSessionMap_) {
@@ -452,12 +529,12 @@ std::vector<DisplayId> ScreenSessionManager::GetAllDisplayIds()
 sptr<ScreenInfo> ScreenSessionManager::GetScreenInfoById(ScreenId screenId)
 {
     if (!SessionPermission::IsSystemCalling()) {
-        WLOGFE("SCB: ScreenSessionManager::GetScreenInfoById permission denied!");
+        WLOGFE("GetScreenInfoById permission denied!");
         return nullptr;
     }
     auto screenSession = GetScreenSession(screenId);
     if (screenSession == nullptr) {
-        WLOGE("SCB: ScreenSessionManager::GetScreenInfoById cannot find screenInfo: %{public}" PRIu64"", screenId);
+        WLOGE("GetScreenInfoById cannot find screenInfo: %{public}" PRIu64"", screenId);
         return nullptr;
     }
     return screenSession->ConvertToScreenInfo();
@@ -496,6 +573,11 @@ DMError ScreenSessionManager::SetScreenActiveMode(ScreenId screenId, uint32_t mo
     return DMError::DM_OK;
 }
 
+bool ScreenSessionManager::ConvertScreenIdToRsScreenId(ScreenId screenId, ScreenId& rsScreenId)
+{
+    return screenIdManager_.ConvertToRsScreenId(screenId, rsScreenId);
+}
+
 void ScreenSessionManager::NotifyScreenChanged(sptr<ScreenInfo> screenInfo, ScreenChangeEvent event)
 {
     if (screenInfo == nullptr) {
@@ -506,6 +588,7 @@ void ScreenSessionManager::NotifyScreenChanged(sptr<ScreenInfo> screenInfo, Scre
         WLOGFI("NotifyScreenChanged,  screenId:%{public}" PRIu64"", screenInfo->GetScreenId());
         auto agents = dmAgentContainer_.GetAgentsByType(DisplayManagerAgentType::SCREEN_EVENT_LISTENER);
         if (agents.empty()) {
+            WLOGFI("NotifyScreenChanged agents is empty");
             return;
         }
         for (auto& agent : agents) {
@@ -576,9 +659,12 @@ DMError ScreenSessionManager::SetResolution(ScreenId screenId, uint32_t width, u
         return DMError::DM_ERROR_INVALID_PARAM;
     }
 
+    screenSession->SetDensityInCurResolution(virtualPixelRatio);
     DMError ret = SetVirtualPixelRatio(screenId, virtualPixelRatio);
     if (ret != DMError::DM_OK) {
         WLOGFE("Failed to setVirtualPixelRatio when settingResolution");
+        screenSession->SetDensityInCurResolution(screenSession->GetScreenProperty().GetVirtualPixelRatio());
+        return ret;
     }
     {
         HITRACE_METER_FMT(HITRACE_TAG_WINDOW_MANAGER, "ssm:SetResolution(%" PRIu64", %u, %u, %f)",
@@ -591,11 +677,23 @@ DMError ScreenSessionManager::SetResolution(ScreenId screenId, uint32_t width, u
     return DMError::DM_OK;
 }
 
+DMError ScreenSessionManager::GetDensityInCurResolution(ScreenId screenId, float& virtualPixelRatio)
+{
+    sptr<ScreenSession> screenSession = GetScreenSession(screenId);
+    if (screenSession == nullptr) {
+        WLOGFE("GetDensityInCurResolution: Get ScreenSession failed");
+        return DMError::DM_ERROR_NULLPTR;
+    }
+
+    virtualPixelRatio = screenSession->GetScreenProperty().GetDensityInCurResolution();
+    return DMError::DM_OK;
+}
+
 DMError ScreenSessionManager::GetScreenColorGamut(ScreenId screenId, ScreenColorGamut& colorGamut)
 {
     WLOGFI("GetScreenColorGamut::ScreenId: %{public}" PRIu64 "", screenId);
     if (screenId == SCREEN_ID_INVALID) {
-        WLOGFE("screenId invalid");
+        WLOGFE("GetScreenColorGamut screenId invalid");
         return DMError::DM_ERROR_INVALID_PARAM;
     }
     sptr<ScreenSession> screenSession = GetScreenSession(screenId);
@@ -609,7 +707,7 @@ DMError ScreenSessionManager::SetScreenColorGamut(ScreenId screenId, int32_t col
 {
     WLOGFI("SetScreenColorGamut::ScreenId: %{public}" PRIu64 ", colorGamutIdx %{public}d", screenId, colorGamutIdx);
     if (screenId == SCREEN_ID_INVALID) {
-        WLOGFE("screenId invalid");
+        WLOGFE("SetScreenColorGamut screenId invalid");
         return DMError::DM_ERROR_INVALID_PARAM;
     }
     sptr<ScreenSession> screenSession = GetScreenSession(screenId);
@@ -623,7 +721,7 @@ DMError ScreenSessionManager::GetScreenGamutMap(ScreenId screenId, ScreenGamutMa
 {
     WLOGFI("GetScreenGamutMap::ScreenId: %{public}" PRIu64 "", screenId);
     if (screenId == SCREEN_ID_INVALID) {
-        WLOGFE("screenId invalid");
+        WLOGFE("GetScreenGamutMap screenId invalid");
         return DMError::DM_ERROR_INVALID_PARAM;
     }
     sptr<ScreenSession> screenSession = GetScreenSession(screenId);
@@ -638,7 +736,7 @@ DMError ScreenSessionManager::SetScreenGamutMap(ScreenId screenId, ScreenGamutMa
     WLOGFI("SetScreenGamutMap::ScreenId: %{public}" PRIu64 ", ScreenGamutMap %{public}u",
         screenId, static_cast<uint32_t>(gamutMap));
     if (screenId == SCREEN_ID_INVALID) {
-        WLOGFE("screenId invalid");
+        WLOGFE("SetScreenGamutMap screenId invalid");
         return DMError::DM_ERROR_INVALID_PARAM;
     }
     sptr<ScreenSession> screenSession = GetScreenSession(screenId);
@@ -652,7 +750,7 @@ DMError ScreenSessionManager::SetScreenColorTransform(ScreenId screenId)
 {
     WLOGFI("SetScreenColorTransform::ScreenId: %{public}" PRIu64 "", screenId);
     if (screenId == SCREEN_ID_INVALID) {
-        WLOGFE("screenId invalid");
+        WLOGFE("SetScreenColorTransform screenId invalid");
         return DMError::DM_ERROR_INVALID_PARAM;
     }
     sptr<ScreenSession> screenSession = GetScreenSession(screenId);
@@ -664,40 +762,35 @@ DMError ScreenSessionManager::SetScreenColorTransform(ScreenId screenId)
 
 sptr<ScreenSession> ScreenSessionManager::GetScreenSessionInner(ScreenId screenId, ScreenProperty property)
 {
-    bool phyMirrorEnable = system::GetParameter("persist.display.mirror.enabled", "0") == "1";
+    bool phyMirrorEnable = system::GetParameter("const.product.devicetype", "unknown") == "phone";
     sptr<ScreenSession> session = nullptr;
     ScreenId defScreenId = GetDefaultScreenId();
     if (phyMirrorEnable && screenId != defScreenId) {
         NodeId nodeId = 0;
+        std::lock_guard<std::recursive_mutex> lock(screenSessionMapMutex_);
         auto sIt = screenSessionMap_.find(defScreenId);
         if (sIt != screenSessionMap_.end() && sIt->second != nullptr && sIt->second->GetDisplayNode() != nullptr) {
             nodeId = sIt->second->GetDisplayNode()->GetId();
         }
         WLOGFI("GetScreenSessionInner: nodeId:%{public}" PRIu64 "", nodeId);
         session = new ScreenSession(screenId, property, nodeId, defScreenId);
+        session->SetVirtualScreenFlag(VirtualScreenFlag::CAST);
+        session->SetName("CastEngine");
+        session->SetScreenCombination(ScreenCombination::SCREEN_MIRROR);
+        NotifyScreenChanged(session->ConvertToScreenInfo(), ScreenChangeEvent::SCREEN_SWITCH_CHANGE);
     } else {
         session = new ScreenSession(screenId, property, defScreenId);
     }
     return session;
 }
 
-sptr<ScreenSession> ScreenSessionManager::GetOrCreateScreenSession(ScreenId screenId)
+void ScreenSessionManager::CreateScreenProperty(ScreenId screenId, ScreenProperty& property)
 {
-    WLOGFI("SCB: ScreenSessionManager::GetOrCreateScreenSession ENTER");
-    std::lock_guard<std::recursive_mutex> lock(screenSessionMapMutex_);
-    auto sessionIt = screenSessionMap_.find(screenId);
-    if (sessionIt != screenSessionMap_.end()) {
-        return sessionIt->second;
-    }
-
-    ScreenId rsId = screenId;
-    screenIdManager_.UpdateScreenId(rsId, screenId);
-
     auto screenMode = rsInterface_.GetScreenActiveMode(screenId);
     auto screenBounds = RRect({ 0, 0, screenMode.GetScreenWidth(), screenMode.GetScreenHeight() }, 0.0f, 0.0f);
     auto screenRefreshRate = screenMode.GetScreenRefreshRate();
     auto screenCapability = rsInterface_.GetScreenCapability(screenId);
-    ScreenProperty property;
+    WLOGFI("Call RS interface end, create ScreenProperty begin");
     property.SetRotation(0.0f);
     property.SetPhyWidth(screenCapability.GetPhyWidth());
     property.SetPhyHeight(screenCapability.GetPhyHeight());
@@ -707,6 +800,7 @@ sptr<ScreenSession> ScreenSessionManager::GetOrCreateScreenSession(ScreenId scre
     if (isDensityDpiLoad_) {
         property.SetVirtualPixelRatio(densityDpi_);
         property.SetDefaultDensity(densityDpi_);
+        property.SetDensityInCurResolution(densityDpi_);
     } else {
         property.UpdateVirtualPixelRatio(screenBounds);
     }
@@ -717,6 +811,21 @@ sptr<ScreenSession> ScreenSessionManager::GetOrCreateScreenSession(ScreenId scre
         property.SetBounds(screenBounds);
     }
     property.CalcDefaultDisplayOrientation();
+}
+
+sptr<ScreenSession> ScreenSessionManager::GetOrCreateScreenSession(ScreenId screenId)
+{
+    WLOGFI("GetOrCreateScreenSession ENTER. ScreenId: %{public}" PRIu64 "", screenId);
+    sptr<ScreenSession> screenSession = GetScreenSession(screenId);
+    if (screenSession) {
+        return screenSession;
+    }
+
+    ScreenId rsId = screenId;
+    screenIdManager_.UpdateScreenId(rsId, screenId);
+
+    ScreenProperty property;
+    CreateScreenProperty(screenId, property);
 
     {
         std::lock_guard<std::recursive_mutex> lock_phy(phyScreenPropMapMutex_);
@@ -736,8 +845,46 @@ sptr<ScreenSession> ScreenSessionManager::GetOrCreateScreenSession(ScreenId scre
     session->RegisterScreenChangeListener(this);
     InitAbstractScreenModesInfo(session);
     session->groupSmsId_ = 1;
-    screenSessionMap_[screenId] = session;
+    {
+        std::lock_guard<std::recursive_mutex> lock(screenSessionMapMutex_);
+        screenSessionMap_[screenId] = session;
+    }
+    SetHdrFormats(screenId, session);
+    SetColorSpaces(screenId, session);
+    RegisterRefreshRateChangeListener();
     return session;
+}
+
+void ScreenSessionManager::SetHdrFormats(ScreenId screenId, sptr<ScreenSession>& session)
+{
+    WLOGFI("SetHdrFormats %{public}" PRIu64, screenId);
+    std::vector<ScreenHDRFormat> rsHdrFormat;
+    auto status = rsInterface_.GetScreenSupportedHDRFormats(screenId, rsHdrFormat);
+    if (static_cast<StatusCode>(status) != StatusCode::SUCCESS) {
+        WLOGFE("get hdr format failed! status code: %{public}d", status);
+    } else {
+        std::vector<uint32_t> hdrFormat(rsHdrFormat.size());
+        std::transform(rsHdrFormat.begin(), rsHdrFormat.end(), hdrFormat.begin(), [](int val) {
+            return static_cast<uint32_t>(val);
+        });
+        session->SetHdrFormats(std::move(hdrFormat));
+    }
+}
+
+void ScreenSessionManager::SetColorSpaces(ScreenId screenId, sptr<ScreenSession>& session)
+{
+    WLOGFI("SetColorSpaces %{public}" PRIu64, screenId);
+    std::vector<GraphicCM_ColorSpaceType> rsColorSpace;
+    auto status = rsInterface_.GetScreenSupportedColorSpaces(screenId, rsColorSpace);
+    if (static_cast<StatusCode>(status) != StatusCode::SUCCESS) {
+        WLOGFE("get color space failed! status code: %{public}d", status);
+    } else {
+        std::vector<uint32_t> colorSpace(rsColorSpace.size());
+        std::transform(rsColorSpace.begin(), rsColorSpace.end(), colorSpace.begin(), [](int val) {
+            return static_cast<uint32_t>(val);
+        });
+        session->SetColorSpaces(std::move(colorSpace));
+    }
 }
 
 ScreenId ScreenSessionManager::GetDefaultScreenId()
@@ -750,20 +897,40 @@ ScreenId ScreenSessionManager::GetDefaultScreenId()
 
 bool ScreenSessionManager::WakeUpBegin(PowerStateChangeReason reason)
 {
-    HITRACE_METER_FMT(HITRACE_TAG_WINDOW_MANAGER, "ssm:WakeUpBegin(%u)", reason);
-    WLOGFI("ScreenSessionManager::WakeUpBegin remove suspend begin task");
+    HITRACE_METER_FMT(HITRACE_TAG_WINDOW_MANAGER, "[UL_POWER]ssm:WakeUpBegin(%u)", reason);
+    if (!SessionPermission::IsSystemCalling() && !SessionPermission::IsStartByHdcd()) {
+        WLOGFE("WakeUpBegin permission denied!");
+        return false;
+    }
+    currentWakeUpReason_ = reason;
+    WLOGFI("[UL_POWER]WakeUpBegin remove suspend begin task, reason: %{public}u", static_cast<uint32_t>(reason));
+
     blockScreenPowerChange_ = false;
     taskScheduler_->RemoveTask("suspendBeginTask");
     if (reason == PowerStateChangeReason::STATE_CHANGE_REASON_COLLABORATION) {
         isMultiScreenCollaboration_ = true;
         return true;
     }
+    // Handling Power Button Conflicts
+    if (IsFastFingerprintReason(lastWakeUpReason_) && reason == PowerStateChangeReason::STATE_CHANGE_REASON_POWER_KEY) {
+        WLOGFI("[UL_POWER]WakeUpBegin buttonBlock_ is true");
+        buttonBlock_ = true;
+        screenOnCV_.notify_all();
+        usleep(SLEEP_10_MS);
+    }
+    lastWakeUpReason_ = reason;
+
     return NotifyDisplayPowerEvent(DisplayPowerEvent::WAKE_UP, EventStatus::BEGIN, reason);
 }
 
 bool ScreenSessionManager::WakeUpEnd()
 {
-    HITRACE_METER_FMT(HITRACE_TAG_WINDOW_MANAGER, "ssm:WakeUpEnd");
+    HITRACE_METER_FMT(HITRACE_TAG_WINDOW_MANAGER, "[UL_POWER]ssm:WakeUpEnd");
+    if (!SessionPermission::IsSystemCalling() && !SessionPermission::IsStartByHdcd()) {
+        WLOGFE("WakeUpEnd permission denied!");
+        return false;
+    }
+    WLOGFI("[UL_POWER]WakeUpEnd enter");
     if (isMultiScreenCollaboration_) {
         isMultiScreenCollaboration_ = false;
         return true;
@@ -774,11 +941,22 @@ bool ScreenSessionManager::WakeUpEnd()
 
 bool ScreenSessionManager::SuspendBegin(PowerStateChangeReason reason)
 {
-    HITRACE_METER_FMT(HITRACE_TAG_WINDOW_MANAGER, "ssm:SuspendBegin(%u)", reason);
-    WLOGFI("ScreenSessionManager::SuspendBegin block screen power change is true");
+    HITRACE_METER_FMT(HITRACE_TAG_WINDOW_MANAGER, "[UL_POWER]ssm:SuspendBegin(%u)", reason);
+    if (!SessionPermission::IsSystemCalling() && !SessionPermission::IsStartByHdcd()) {
+        WLOGFE("SuspendBegin permission denied!");
+        return false;
+    }
+    WLOGFI("[UL_POWER]SuspendBegin block screen power change is true, reason: %{public}u",
+        static_cast<uint32_t>(reason));
+    lastWakeUpReason_ = PowerStateChangeReason::STATE_CHANGE_REASON_INIT;
+    if (reason == PowerStateChangeReason::STATE_CHANGE_REASON_PRE_BRIGHT_AUTH_FAIL_SCREEN_OFF) {
+        sessionDisplayPowerController_->SuspendBegin(reason);
+        lastWakeUpReason_ = PowerStateChangeReason::STATE_CHANGE_REASON_PRE_BRIGHT_AUTH_FAIL_SCREEN_OFF;
+        return NotifyDisplayPowerEvent(DisplayPowerEvent::SLEEP, EventStatus::BEGIN, reason);
+    }
     blockScreenPowerChange_ = true;
     auto suspendBeginTask = [this]() {
-        WLOGFI("ScreenSessionManager::SuspendBegin delay task start");
+        WLOGFI("[UL_POWER]SuspendBegin delay task start");
         blockScreenPowerChange_ = false;
         SetScreenPower(ScreenPowerStatus::POWER_STATUS_OFF, PowerStateChangeReason::STATE_CHANGE_REASON_INIT);
     };
@@ -793,8 +971,12 @@ bool ScreenSessionManager::SuspendBegin(PowerStateChangeReason reason)
 
 bool ScreenSessionManager::SuspendEnd()
 {
-    WLOGFI("ScreenSessionManager::SuspendEnd enter");
-    HITRACE_METER_FMT(HITRACE_TAG_WINDOW_MANAGER, "ssm:SuspendEnd");
+    if (!SessionPermission::IsSystemCalling() && !SessionPermission::IsStartByHdcd()) {
+        WLOGFE("SuspendEnd permission denied!");
+        return false;
+    }
+    WLOGFI("[UL_POWER]SuspendEnd enter");
+    HITRACE_METER_FMT(HITRACE_TAG_WINDOW_MANAGER, "[UL_POWER]ssm:SuspendEnd");
     blockScreenPowerChange_ = false;
     if (isMultiScreenCollaboration_) {
         isMultiScreenCollaboration_ = false;
@@ -804,10 +986,58 @@ bool ScreenSessionManager::SuspendEnd()
         PowerStateChangeReason::STATE_CHANGE_REASON_INIT);
 }
 
+bool ScreenSessionManager::BlockSetDisplayState()
+{
+    return prePowerStateChangeReason == PowerStateChangeReason::POWER_BUTTON;
+}
+
 bool ScreenSessionManager::SetDisplayState(DisplayState state)
 {
-    WLOGFI("ScreenSessionManager::SetDisplayState enter");
+    if (!SessionPermission::IsSystemCalling() && !SessionPermission::IsStartByHdcd()) {
+        WLOGFE("SetDisplayState permission denied!");
+        return false;
+    }
+    WLOGFI("[UL_POWER]SetDisplayState enter");
     return sessionDisplayPowerController_->SetDisplayState(state);
+}
+
+bool ScreenSessionManager::IsFastFingerprintReason(PowerStateChangeReason reason)
+{
+    switch (reason) {
+        case PowerStateChangeReason::STATE_CHANGE_REASON_PRE_BRIGHT : {
+            [[fallthrough]];
+        }
+        case PowerStateChangeReason::STATE_CHANGE_REASON_PRE_BRIGHT_AUTH_SUCCESS : {
+            [[fallthrough]];
+        }
+        case PowerStateChangeReason::STATE_CHANGE_REASON_PRE_BRIGHT_AUTH_FAIL_SCREEN_ON : {
+            [[fallthrough]];
+        }
+        case PowerStateChangeReason::STATE_CHANGE_REASON_PRE_BRIGHT_AUTH_FAIL_SCREEN_OFF : {
+            return true;
+        }
+        default: {
+            return false;
+        }
+    }
+}
+
+void ScreenSessionManager::BlockScreenOnByCV(void)
+{
+    // Handling Power Button Conflicts
+    if (buttonBlock_ && currentWakeUpReason_ != PowerStateChangeReason::STATE_CHANGE_REASON_POWER_KEY) {
+        WLOGFI("[UL_POWER]BlockScreenOnByCV exit because buttonBlock_");
+        return;
+    }
+
+    if (keyguardDrawnDone_ == false) {
+        WLOGFI("[UL_POWER]screenOnCV_ set");
+        needScreenOnWhenKeyguardNotify_ = true;
+        std::unique_lock<std::mutex> lock(screenOnMutex_);
+        if (screenOnCV_.wait_for(lock, std::chrono::milliseconds(CV_WAIT_MS)) == std::cv_status::timeout) {
+            WLOGFI("[UL_POWER]wait ScreenOnCV_ timeout");
+        }
+    }
 }
 
 void ScreenSessionManager::NotifyDisplayStateChange(DisplayId defaultDisplayId, sptr<DisplayInfo> displayInfo,
@@ -827,7 +1057,11 @@ void ScreenSessionManager::NotifyScreenshot(DisplayId displayId)
 
 bool ScreenSessionManager::SetSpecifiedScreenPower(ScreenId screenId, ScreenPowerState state, PowerStateChangeReason reason)
 {
-    WLOGFI("SetSpecifiedScreenPower: screen id:%{public}" PRIu64 ", state:%{public}u", screenId, state);
+    if (!SessionPermission::IsSystemCalling() && !SessionPermission::IsStartByHdcd()) {
+        WLOGFE("SetSpecifiedScreenPower permission denied!");
+        return false;
+    }
+    WLOGFI("[UL_POWER]SetSpecifiedScreenPower: screen id:%{public}" PRIu64 ", state:%{public}u", screenId, state);
 
     ScreenPowerStatus status;
     switch (state) {
@@ -840,7 +1074,7 @@ bool ScreenSessionManager::SetSpecifiedScreenPower(ScreenId screenId, ScreenPowe
             break;
         }
         default: {
-            WLOGFW("SetScreenPowerStatus state not support");
+            WLOGFW("[UL_POWER]SetScreenPowerStatus state not support");
             return false;
         }
     }
@@ -855,52 +1089,90 @@ bool ScreenSessionManager::SetSpecifiedScreenPower(ScreenId screenId, ScreenPowe
 
 bool ScreenSessionManager::SetScreenPowerForAll(ScreenPowerState state, PowerStateChangeReason reason)
 {
-    std::lock_guard<std::recursive_mutex> lock(keyguardDrawnDoneMutex_);
+    if (!SessionPermission::IsSystemCalling() && !SessionPermission::IsStartByHdcd()) {
+        WLOGFE("SetScreenPowerForAll permission denied!");
+        return false;
+    }
+    WLOGFI("[UL_POWER]state: %{public}u, reason: %{public}u",
+        static_cast<uint32_t>(state), static_cast<uint32_t>(reason));
     ScreenPowerStatus status;
     if (blockScreenPowerChange_) {
-        WLOGFI("ScreenSessionManager::SetScreenPowerForAll block screen power change");
+        WLOGFI("[UL_POWER]SetScreenPowerForAll block screen power change");
         return true;
     }
+    // Handling Power Button Conflicts
+    if (buttonBlock_ && reason != PowerStateChangeReason::STATE_CHANGE_REASON_POWER_KEY &&
+            state == ScreenPowerState::POWER_ON) {
+        WLOGFI("[UL_POWER]SetScreenPowerForAll exit because buttonBlock_");
+        buttonBlock_ = false;
+        return true;
+    }
+
+    if (!GetPowerStatus(state, reason, status)) {
+        return false;
+    }
+    keyguardDrawnDone_ = false;
+    WLOGFI("[UL_POWER]SetScreenPowerForAll keyguardDrawnDone_ is false");
+    prePowerStateChangeReason = reason;
+    return SetScreenPower(status, reason);
+}
+
+bool ScreenSessionManager::GetPowerStatus(ScreenPowerState state, PowerStateChangeReason reason,
+    ScreenPowerStatus& status)
+{
     switch (state) {
         case ScreenPowerState::POWER_ON: {
-            if (keyguardDrawnDone_) {
-                WLOGFI("ScreenSessionManager::SetScreenPowerForAll keyguardDrawnDone_ is true step 1");
-                status = ScreenPowerStatus::POWER_STATUS_ON;
-                break;
+            if (g_foldScreenFlag && FoldScreenSensorManager::GetInstance().allowPosture) {
+                FoldScreenSensorManager::GetInstance().RegisterPostureCallback();
             } else {
-                needScreenOnWhenKeyguardNotify_ = true;
-                auto task = [this]() {
-                    SetScreenPower(ScreenPowerStatus::POWER_STATUS_ON,
-                        PowerStateChangeReason::STATE_CHANGE_REASON_INIT);
-                    needScreenOnWhenKeyguardNotify_ = false;
-                    keyguardDrawnDone_ = true;
-                    WLOGFI("ScreenSessionManager::SetScreenPowerForAll keyguardDrawnDone_ is true step 2");
-                };
-                taskScheduler_->PostTask(task, "screenOnTask", 300); // Retry after 300 ms.
-                return true;
+                WLOGFI("Duplicate registration posture is not allowed.");
             }
+            if (reason == PowerStateChangeReason::STATE_CHANGE_REASON_PRE_BRIGHT) {
+                status = ScreenPowerStatus::POWER_STATUS_ON_ADVANCED;
+                WLOGFI("[UL_POWER]Set ScreenPowerStatus: POWER_STATUS_ON_ADVANCED");
+            } else {
+                status = ScreenPowerStatus::POWER_STATUS_ON;
+                WLOGFI("[UL_POWER]Set ScreenPowerStatus: POWER_STATUS_ON");
+            }
+            break;
         }
         case ScreenPowerState::POWER_OFF: {
-            keyguardDrawnDone_ = false;
-            WLOGFI("ScreenSessionManager::SetScreenPowerForAll keyguardDrawnDone_ is false");
-            status = ScreenPowerStatus::POWER_STATUS_OFF;
+            if (reason == PowerStateChangeReason::STATE_CHANGE_REASON_PRE_BRIGHT_AUTH_FAIL_SCREEN_OFF) {
+                status = ScreenPowerStatus::POWER_STATUS_OFF_ADVANCED;
+                WLOGFI("[UL_POWER]Set ScreenPowerStatus: POWER_STATUS_OFF_ADVANCED");
+            } else {
+                status = ScreenPowerStatus::POWER_STATUS_OFF;
+                WLOGFI("[UL_POWER]Set ScreenPowerStatus: POWER_STATUS_OFF");
+            }
             break;
         }
         default: {
-            WLOGFW("SetScreenPowerStatus state not support");
+            WLOGFW("[UL_POWER]SetScreenPowerStatus state not support");
             return false;
         }
     }
-    return SetScreenPower(status, reason);
+    return true;
 }
 
 bool ScreenSessionManager::SetScreenPower(ScreenPowerStatus status, PowerStateChangeReason reason)
 {
-    WLOGFI("ScreenSessionManager::SetScreenPower enter status:%{public}u", status);
+    WLOGFI("[UL_POWER]SetScreenPower enter status:%{public}u", status);
     auto screenIds = GetAllScreenIds();
     if (screenIds.empty()) {
-        WLOGFE("no screen info");
+        WLOGFI("[UL_POWER]SetScreenPower screenIds empty");
         return false;
+    }
+
+    if (status == ScreenPowerStatus::POWER_STATUS_OFF) {
+        taskScheduler_->RemoveTask("screenOnTask");
+    }
+
+    // Handling Power Button Conflicts
+    if (buttonBlock_ && reason != PowerStateChangeReason::STATE_CHANGE_REASON_POWER_KEY &&
+            status != ScreenPowerStatus::POWER_STATUS_OFF) {
+        WLOGFI("[UL_POWER]SetScreenPower exit because buttonBlock_");
+        buttonBlock_ = false;
+        return true;
     }
 
     if (foldScreenController_ != nullptr) {
@@ -908,26 +1180,27 @@ bool ScreenSessionManager::SetScreenPower(ScreenPowerStatus status, PowerStateCh
     } else {
         for (auto screenId : screenIds) {
             rsInterface_.SetScreenPowerStatus(screenId, status);
-            HandlerSensor(status);
         }
     }
+    HandlerSensor(status);
     if (reason == PowerStateChangeReason::STATE_CHANGE_REASON_COLLABORATION) {
         return true;
     }
+    buttonBlock_ = false;
     return NotifyDisplayPowerEvent(status == ScreenPowerStatus::POWER_STATUS_ON ? DisplayPowerEvent::DISPLAY_ON :
         DisplayPowerEvent::DISPLAY_OFF, EventStatus::END, reason);
 }
 
 void ScreenSessionManager::SetKeyguardDrawnDoneFlag(bool flag)
 {
-    std::lock_guard<std::recursive_mutex> lock(keyguardDrawnDoneMutex_);
     keyguardDrawnDone_ = flag;
 }
 
 void ScreenSessionManager::HandlerSensor(ScreenPowerStatus status)
 {
     auto isPhone = system::GetParameter("const.product.devicetype", "unknown") == "phone";
-    if (isPhone) {
+    auto isTablet = system::GetParameter("const.product.devicetype", "unknown") == "tablet";
+    if (isPhone || isTablet) {
         if (status == ScreenPowerStatus::POWER_STATUS_ON) {
             WLOGFI("subscribe rotation sensor when phone turn on");
             ScreenSensorConnector::SubscribeRotationSensor();
@@ -943,7 +1216,7 @@ void ScreenSessionManager::HandlerSensor(ScreenPowerStatus status)
 void ScreenSessionManager::BootFinishedCallback(const char *key, const char *value, void *context)
 {
     if (strcmp(key, BOOTEVENT_BOOT_COMPLETED.c_str()) == 0 && strcmp(value, "true") == 0) {
-        WLOGFI("ScreenSessionManager BootFinishedCallback boot animation finished");
+        WLOGFI("BootFinishedCallback boot animation finished");
         auto &that = *reinterpret_cast<ScreenSessionManager *>(context);
         that.SetDpiFromSettingData();
         that.RegisterSettingDpiObserver();
@@ -961,7 +1234,7 @@ void ScreenSessionManager::SetFoldScreenPowerInit(std::function<void()> foldScre
 void ScreenSessionManager::RegisterSettingDpiObserver()
 {
     WLOGFI("Register Setting Dpi Observer");
-    PowerMgr::SettingObserver::UpdateFunc updateFunc = [&](const std::string& key) { SetDpiFromSettingData(); };
+    SettingObserver::UpdateFunc updateFunc = [&](const std::string& key) { SetDpiFromSettingData(); };
     ScreenSettingHelper::RegisterSettingDpiObserver(updateFunc);
 }
 
@@ -1001,29 +1274,28 @@ DisplayState ScreenSessionManager::GetDisplayState(DisplayId displayId)
 
 void ScreenSessionManager::NotifyDisplayEvent(DisplayEvent event)
 {
-    WLOGFI("ScreenSessionManager::NotifyDisplayEvent receive keyguardDrawnDone");
+    WLOGFI("[UL_POWER]NotifyDisplayEvent receive keyguardDrawnDone");
     sessionDisplayPowerController_->NotifyDisplayEvent(event);
     if (event == DisplayEvent::KEYGUARD_DRAWN) {
-        std::lock_guard<std::recursive_mutex> lock(keyguardDrawnDoneMutex_);
         keyguardDrawnDone_ = true;
-        WLOGFI("ScreenSessionManager::NotifyDisplayEvent keyguardDrawnDone_ is true");
+        WLOGFI("[UL_POWER]NotifyDisplayEvent keyguardDrawnDone_ is true");
         if (needScreenOnWhenKeyguardNotify_) {
-            taskScheduler_->RemoveTask("screenOnTask");
-            usleep(SLEEP_US);
-            SetScreenPower(ScreenPowerStatus::POWER_STATUS_ON, PowerStateChangeReason::STATE_CHANGE_REASON_INIT);
-            needScreenOnWhenKeyguardNotify_ = false;
+            std::unique_lock <std::mutex> lock(screenOnMutex_);
+            screenOnCV_.notify_all();
+            WLOGFI("[UL_POWER]screenOnCV_ notify one");
+            needScreenOnWhenKeyguardNotify_=false;
         }
     }
 
     if (event == DisplayEvent::SCREEN_LOCK_SUSPEND) {
-        WLOGFI("ScreenSessionManager::NotifyDisplayEvent screen lock suspend");
+        WLOGFI("[UL_POWER]NotifyDisplayEvent screen lock suspend");
         taskScheduler_->RemoveTask("suspendBeginTask");
         blockScreenPowerChange_ = false;
         SetScreenPower(ScreenPowerStatus::POWER_STATUS_SUSPEND, PowerStateChangeReason::STATE_CHANGE_REASON_INIT);
     }
 
     if (event == DisplayEvent::SCREEN_LOCK_OFF) {
-        WLOGFI("ScreenSessionManager::NotifyDisplayEvent screen lock off");
+        WLOGFI("[UL_POWER]NotifyDisplayEvent screen lock off");
         taskScheduler_->RemoveTask("suspendBeginTask");
         blockScreenPowerChange_ = false;
         SetScreenPower(ScreenPowerStatus::POWER_STATUS_OFF, PowerStateChangeReason::STATE_CHANGE_REASON_INIT);
@@ -1033,14 +1305,14 @@ void ScreenSessionManager::NotifyDisplayEvent(DisplayEvent event)
 ScreenPowerState ScreenSessionManager::GetScreenPower(ScreenId screenId)
 {
     auto state = static_cast<ScreenPowerState>(RSInterfaces::GetInstance().GetScreenPowerStatus(screenId));
-    WLOGFI("GetScreenPower:%{public}u, rsscreen:%{public}" PRIu64".", state, screenId);
+    WLOGFI("GetScreenPower:%{public}u, screenId:%{public}" PRIu64".", state, screenId);
     return state;
 }
 
 DMError ScreenSessionManager::IsScreenRotationLocked(bool& isLocked)
 {
     if (!SessionPermission::IsSystemCalling() && !SessionPermission::IsStartByHdcd()) {
-        WLOGFE("SCB: ScreenSessionManager is screen rotation locked permission denied!");
+        WLOGFE("screen rotation locked permission denied!");
         return DMError::DM_ERROR_NOT_SYSTEM_APP;
     }
     sptr<ScreenSession> screenSession = GetDefaultScreenSession();
@@ -1049,14 +1321,14 @@ DMError ScreenSessionManager::IsScreenRotationLocked(bool& isLocked)
         return DMError::DM_ERROR_INVALID_PARAM;
     }
     isLocked = screenSession->IsScreenRotationLocked();
-    WLOGFI("SCB: IsScreenRotationLocked:isLocked: %{public}u", isLocked);
+    WLOGFI("IsScreenRotationLocked:isLocked: %{public}u", isLocked);
     return DMError::DM_OK;
 }
 
 DMError ScreenSessionManager::SetScreenRotationLocked(bool isLocked)
 {
     if (!SessionPermission::IsSystemCalling() && !SessionPermission::IsStartByHdcd()) {
-        WLOGFE("SCB: ScreenSessionManager set screen rotation locked permission denied!");
+        WLOGFE("set screen rotation locked permission denied!");
         return DMError::DM_ERROR_NOT_SYSTEM_APP;
     }
     sptr<ScreenSession> screenSession = GetDefaultScreenSession();
@@ -1065,7 +1337,7 @@ DMError ScreenSessionManager::SetScreenRotationLocked(bool isLocked)
         return DMError::DM_ERROR_INVALID_PARAM;
     }
     screenSession->SetScreenRotationLocked(isLocked);
-    WLOGFI("SCB: SetScreenRotationLocked: isLocked: %{public}u", isLocked);
+    WLOGFI("SetScreenRotationLocked: isLocked: %{public}u", isLocked);
     return DMError::DM_OK;
 }
 
@@ -1106,6 +1378,7 @@ void ScreenSessionManager::NotifyDisplayChanged(sptr<DisplayInfo> displayInfo, D
         WLOGFI("NotifyDisplayChanged, displayId:%{public}" PRIu64"", displayInfo->GetDisplayId());
         auto agents = dmAgentContainer_.GetAgentsByType(DisplayManagerAgentType::DISPLAY_EVENT_LISTENER);
         if (agents.empty()) {
+            WLOGFI("NotifyDisplayChanged agents is empty");
             return;
         }
         for (auto& agent : agents) {
@@ -1118,11 +1391,11 @@ void ScreenSessionManager::NotifyDisplayChanged(sptr<DisplayInfo> displayInfo, D
 DMError ScreenSessionManager::SetOrientation(ScreenId screenId, Orientation orientation)
 {
     if (!SessionPermission::IsSystemCalling() && !SessionPermission::IsStartByHdcd()) {
-        WLOGFE("SCB: ScreenSessionManager set orientation permission denied!");
+        WLOGFE("set orientation permission denied!");
         return DMError::DM_ERROR_NOT_SYSTEM_APP;
     }
     if (orientation < Orientation::UNSPECIFIED || orientation > Orientation::REVERSE_HORIZONTAL) {
-        WLOGFE("SCB: ScreenSessionManager set orientation: %{public}u", static_cast<uint32_t>(orientation));
+        WLOGFE("set orientation: %{public}u", static_cast<uint32_t>(orientation));
         return DMError::DM_ERROR_INVALID_PARAM;
     }
     HITRACE_METER_FMT(HITRACE_TAG_WINDOW_MANAGER, "ssm:SetOrientation");
@@ -1134,49 +1407,6 @@ DMError ScreenSessionManager::SetOrientation(ScreenId screenId, Orientation orie
     // just for get orientation test
     screenSession->SetOrientation(orientation);
     screenSession->ScreenOrientationChange(orientation, GetFoldDisplayMode());
-    return DMError::DM_OK;
-}
-
-DMError ScreenSessionManager::SetOrientationFromWindow(DisplayId displayId, Orientation orientation)
-{
-    sptr<DisplayInfo> displayInfo = GetDisplayInfoById(displayId);
-    if (displayInfo == nullptr) {
-        return DMError::DM_ERROR_NULLPTR;
-    }
-    HITRACE_METER_FMT(HITRACE_TAG_WINDOW_MANAGER, "ssm:SetOrientationFromWindow");
-    return SetOrientationController(displayInfo->GetScreenId(), orientation, true);
-}
-
-DMError ScreenSessionManager::SetOrientationController(ScreenId screenId, Orientation newOrientation,
-    bool isFromWindow)
-{
-    sptr<ScreenSession> screenSession = GetScreenSession(screenId);
-    if (screenSession == nullptr) {
-        WLOGFE("fail to set orientation, cannot find screen %{public}" PRIu64"", screenId);
-        return DMError::DM_ERROR_NULLPTR;
-    }
-
-    if (isFromWindow) {
-        if (newOrientation == Orientation::UNSPECIFIED) {
-            newOrientation = screenSession->GetScreenRequestedOrientation();
-        }
-    } else {
-        screenSession->SetScreenRequestedOrientation(newOrientation);
-    }
-
-    if (screenSession->GetOrientation() == newOrientation) {
-        return DMError::DM_OK;
-    }
-    if (isFromWindow) {
-        ScreenRotationProperty::ProcessOrientationSwitch(newOrientation);
-    } else {
-        Rotation rotationAfter = screenSession->CalcRotation(newOrientation, GetFoldDisplayMode());
-        SetRotation(screenId, rotationAfter, false);
-    }
-    screenSession->SetOrientation(newOrientation);
-    screenSession->PropertyChange(screenSession->GetScreenProperty(), ScreenPropertyChangeReason::ROTATION);
-    // Notify rotation event to ScreenManager
-    NotifyScreenChanged(screenSession->ConvertToScreenInfo(), ScreenChangeEvent::UPDATE_ORIENTATION);
     return DMError::DM_OK;
 }
 
@@ -1193,7 +1423,7 @@ bool ScreenSessionManager::SetRotation(ScreenId screenId, Rotation rotationAfter
         WLOGFE("rotation not changed. screen %{public}" PRIu64" rotation %{public}u", screenId, rotationAfter);
         return false;
     }
-    WLOGFD("set orientation. rotation %{public}u", rotationAfter);
+    WLOGFI("set orientation. rotation %{public}u", rotationAfter);
     SetDisplayBoundary(screenSession);
     screenSession->SetRotation(rotationAfter);
     screenSession->PropertyChange(screenSession->GetScreenProperty(), ScreenPropertyChangeReason::ROTATION);
@@ -1207,10 +1437,8 @@ void ScreenSessionManager::SetSensorSubscriptionEnabled()
     isAutoRotationOpen_ = system::GetParameter("persist.display.ar.enabled", "1") == "1";
     if (!isAutoRotationOpen_) {
         WLOGFE("autoRotation is not open");
-        ScreenRotationProperty::Init();
         return;
     }
-    ScreenRotationProperty::Init();
     ScreenSensorConnector::SubscribeRotationSensor();
     WLOGFI("subscribe rotation sensor successful");
 }
@@ -1228,7 +1456,7 @@ sptr<SupportedScreenModes> ScreenSessionManager::GetScreenModesByDisplayId(Displ
 {
     auto displayInfo = GetDisplayInfoById(displayId);
     if (displayInfo == nullptr) {
-        WLOGFW("can not get display.");
+        WLOGFE("can not get display.");
         return nullptr;
     }
     auto screenInfo = GetScreenInfoById(displayInfo->GetScreenId());
@@ -1260,21 +1488,26 @@ bool ScreenSessionManager::NotifyDisplayPowerEvent(DisplayPowerEvent event, Even
 {
     auto agents = dmAgentContainer_.GetAgentsByType(DisplayManagerAgentType::DISPLAY_POWER_EVENT_LISTENER);
     if (agents.empty()) {
+        WLOGFI("[UL_POWER]NotifyDisplayPowerEvent agents is empty");
         return false;
     }
-    WLOGFD("NotifyDisplayPowerEvent");
+    WLOGFD("[UL_POWER]NotifyDisplayPowerEvent");
     for (auto& agent : agents) {
         agent->NotifyDisplayPowerEvent(event, status);
     }
 
     auto screenIds = GetAllScreenIds();
     if (screenIds.empty()) {
-        WLOGFE("NotifyDisplayPowerEvent no screen info");
+        WLOGFI("[UL_POWER]NotifyDisplayPowerEvent no screen info");
         return false;
     }
 
     for (auto screenId : screenIds) {
         sptr<ScreenSession> screen = GetScreenSession(screenId);
+        if (screen == nullptr) {
+            WLOGFW("[UL_POWER]Cannot get ScreenSession, screenId: %{public}" PRIu64"", screenId);
+            continue;
+        }
         screen->PowerStatusChange(event, status, reason);
     }
     return true;
@@ -1284,6 +1517,7 @@ bool ScreenSessionManager::NotifyDisplayStateChanged(DisplayId id, DisplayState 
 {
     auto agents = dmAgentContainer_.GetAgentsByType(DisplayManagerAgentType::DISPLAY_STATE_LISTENER);
     if (agents.empty()) {
+        WLOGFI("NotifyDisplayStateChanged agents is empty");
         return false;
     }
     WLOGFI("NotifyDisplayStateChanged");
@@ -1295,14 +1529,14 @@ bool ScreenSessionManager::NotifyDisplayStateChanged(DisplayId id, DisplayState 
 DMError ScreenSessionManager::GetAllScreenInfos(std::vector<sptr<ScreenInfo>>& screenInfos)
 {
     if (!SessionPermission::IsSystemCalling() && !SessionPermission::IsStartByHdcd()) {
-        WLOGFE("SCB: ScreenSessionManager::GetAllScreenInfos get all screen infos permission denied!");
+        WLOGFE("GetAllScreenInfos get all screen infos permission denied!");
         return DMError::DM_ERROR_NOT_SYSTEM_APP;
     }
     std::vector<ScreenId> screenIds = GetAllScreenIds();
-    for (auto screenId: screenIds) {
+    for (auto screenId : screenIds) {
         auto screenInfo = GetScreenInfoById(screenId);
         if (screenInfo == nullptr) {
-            WLOGE("SCB: ScreenSessionManager::GetAllScreenInfos cannot find screenInfo: %{public}" PRIu64"", screenId);
+            WLOGE("GetAllScreenInfos cannot find screenInfo: %{public}" PRIu64"", screenId);
             continue;
         }
         screenInfos.emplace_back(screenInfo);
@@ -1323,14 +1557,14 @@ std::vector<ScreenId> ScreenSessionManager::GetAllScreenIds() const
 DMError ScreenSessionManager::GetScreenSupportedColorGamuts(ScreenId screenId,
     std::vector<ScreenColorGamut>& colorGamuts)
 {
-    WLOGFI("SCB: ScreenSessionManager::GetScreenSupportedColorGamuts ENTER");
+    WLOGFI("GetScreenSupportedColorGamuts ENTER");
     if (!SessionPermission::IsSystemCalling()) {
-        WLOGFE("SCB: ScreenSessionManager::GetScreenSupportedColorGamuts permission denied!");
+        WLOGFE("GetScreenSupportedColorGamuts permission denied!");
         return DMError::DM_ERROR_NOT_SYSTEM_APP;
     }
     sptr<ScreenSession> screen = GetScreenSession(screenId);
     if (screen == nullptr) {
-        WLOGFE("SCB: ScreenSessionManager::GetScreenSupportedColorGamuts nullptr");
+        WLOGFE("GetScreenSupportedColorGamuts nullptr");
         return DMError::DM_ERROR_INVALID_PARAM;
     }
     return screen->GetScreenSupportedColorGamuts(colorGamuts);
@@ -1340,7 +1574,7 @@ DMError ScreenSessionManager::GetPixelFormat(ScreenId screenId, GraphicPixelForm
 {
     WLOGFI("GetPixelFormat::ScreenId: %{public}" PRIu64, screenId);
     if (screenId == SCREEN_ID_INVALID) {
-        WLOGFE("screenId invalid");
+        WLOGFE("GetPixelFormat screenId invalid");
         return DMError::DM_ERROR_INVALID_PARAM;
     }
     sptr<ScreenSession> screenSession = GetScreenSession(screenId);
@@ -1354,7 +1588,7 @@ DMError ScreenSessionManager::SetPixelFormat(ScreenId screenId, GraphicPixelForm
 {
     WLOGFI("SetPixelFormat::ScreenId: %{public}" PRIu64 ", pixelFormat %{public}d", screenId, pixelFormat);
     if (screenId == SCREEN_ID_INVALID) {
-        WLOGFE("screenId invalid");
+        WLOGFE("SetPixelFormat screenId invalid");
         return DMError::DM_ERROR_INVALID_PARAM;
     }
     sptr<ScreenSession> screenSession = GetScreenSession(screenId);
@@ -1367,10 +1601,10 @@ DMError ScreenSessionManager::SetPixelFormat(ScreenId screenId, GraphicPixelForm
 DMError ScreenSessionManager::GetSupportedHDRFormats(ScreenId screenId,
     std::vector<ScreenHDRFormat>& hdrFormats)
 {
-    WLOGFI("SCB: ScreenSessionManager::GetSupportedHDRFormats %{public}" PRIu64, screenId);
+    WLOGFI("GetSupportedHDRFormats %{public}" PRIu64, screenId);
     sptr<ScreenSession> screen = GetScreenSession(screenId);
     if (screen == nullptr) {
-        WLOGFE("SCB: ScreenSessionManager::GetSupportedHDRFormats nullptr");
+        WLOGFE("GetSupportedHDRFormats nullptr");
         return DMError::DM_ERROR_INVALID_PARAM;
     }
     return screen->GetSupportedHDRFormats(hdrFormats);
@@ -1394,7 +1628,7 @@ DMError ScreenSessionManager::SetScreenHDRFormat(ScreenId screenId, int32_t mode
 {
     WLOGFI("SetScreenHDRFormat::ScreenId: %{public}" PRIu64 ", modeIdx %{public}d", screenId, modeIdx);
     if (screenId == SCREEN_ID_INVALID) {
-        WLOGFE("screenId invalid");
+        WLOGFE("SetScreenHDRFormat screenId invalid");
         return DMError::DM_ERROR_INVALID_PARAM;
     }
     sptr<ScreenSession> screenSession = GetScreenSession(screenId);
@@ -1407,10 +1641,10 @@ DMError ScreenSessionManager::SetScreenHDRFormat(ScreenId screenId, int32_t mode
 DMError ScreenSessionManager::GetSupportedColorSpaces(ScreenId screenId,
     std::vector<GraphicCM_ColorSpaceType>& colorSpaces)
 {
-    WLOGFI("SCB: ScreenSessionManager::GetSupportedColorSpaces %{public}" PRIu64, screenId);
+    WLOGFI("GetSupportedColorSpaces %{public}" PRIu64, screenId);
     sptr<ScreenSession> screenSession = GetScreenSession(screenId);
     if (screenSession == nullptr) {
-        WLOGFE("SCB: ScreenSessionManager::GetSupportedColorSpaces nullptr");
+        WLOGFE("GetSupportedColorSpaces nullptr");
         return DMError::DM_ERROR_INVALID_PARAM;
     }
     return screenSession->GetSupportedColorSpaces(colorSpaces);
@@ -1434,7 +1668,7 @@ DMError ScreenSessionManager::SetScreenColorSpace(ScreenId screenId, GraphicCM_C
 {
     WLOGFI("SetScreenColorSpace::ScreenId: %{public}" PRIu64 ", colorSpace %{public}d", screenId, colorSpace);
     if (screenId == SCREEN_ID_INVALID) {
-        WLOGFE("screenId invalid");
+        WLOGFE("SetScreenColorSpace screenId invalid");
         return DMError::DM_ERROR_INVALID_PARAM;
     }
     sptr<ScreenSession> screenSession = GetScreenSession(screenId);
@@ -1452,15 +1686,9 @@ ScreenId ScreenSessionManager::CreateVirtualScreen(VirtualScreenOption option,
         WLOGFE("create virtual screen permission denied!");
         return SCREEN_ID_INVALID;
     }
-    WLOGFI("SCB: ScreenSessionManager::CreateVirtualScreen ENTER");
+    WLOGFI("CreateVirtualScreen ENTER");
 
-    int32_t eventRet = HiSysEventWrite(
-        OHOS::HiviewDFX::HiSysEvent::Domain::WINDOW_MANAGER,
-        "CREATE_VIRTUAL_SCREEN",
-        OHOS::HiviewDFX::HiSysEvent::EventType::STATISTIC,
-        "PID", getpid(),
-        "UID", getuid());
-    WLOGI("CreateVirtualScreen: Write HiSysEvent ret:%{public}d", eventRet);
+    CheckAndSendHiSysEvent("CREATE_VIRTUAL_SCREEN", "ohos.screenrecorder");
 
     if (clientProxy_ && option.missionIds_.size() > 0) {
         std::vector<uint64_t> surfaceNodeIds;
@@ -1469,20 +1697,20 @@ ScreenId ScreenSessionManager::CreateVirtualScreen(VirtualScreenOption option,
     }
     ScreenId rsId = rsInterface_.CreateVirtualScreen(option.name_, option.width_,
         option.height_, option.surface_, SCREEN_ID_INVALID, option.flags_);
-    WLOGFI("SCB: ScreenSessionManager::CreateVirtualScreen rsid: %{public}" PRIu64"", rsId);
+    WLOGFI("CreateVirtualScreen rsid: %{public}" PRIu64"", rsId);
     if (rsId == SCREEN_ID_INVALID) {
-        WLOGFI("SCB: ScreenSessionManager::CreateVirtualScreen rsid is invalid");
+        WLOGFI("CreateVirtualScreen rsid is invalid");
         return SCREEN_ID_INVALID;
     }
     HITRACE_METER_FMT(HITRACE_TAG_WINDOW_MANAGER, "ssm:CreateVirtualScreen(%s)", option.name_.c_str());
     std::lock_guard<std::recursive_mutex> lock(screenSessionMapMutex_);
     ScreenId smsScreenId = SCREEN_ID_INVALID;
     if (!screenIdManager_.ConvertToSmsScreenId(rsId, smsScreenId)) {
-        WLOGFI("SCB: ScreenSessionManager::CreateVirtualScreen !ConvertToSmsScreenId(rsId, smsScreenId)");
+        WLOGFI("CreateVirtualScreen !ConvertToSmsScreenId(rsId, smsScreenId)");
         smsScreenId = screenIdManager_.CreateAndGetNewScreenId(rsId);
         auto screenSession = InitVirtualScreen(smsScreenId, rsId, option);
         if (screenSession == nullptr) {
-            WLOGFI("SCB: ScreenSessionManager::CreateVirtualScreen screensession is nullptr");
+            WLOGFI("CreateVirtualScreen screenSession is nullptr");
             screenIdManager_.DeleteScreenId(smsScreenId);
             return SCREEN_ID_INVALID;
         }
@@ -1490,7 +1718,7 @@ ScreenId ScreenSessionManager::CreateVirtualScreen(VirtualScreenOption option,
         screenSessionMap_.insert(std::make_pair(smsScreenId, screenSession));
         NotifyScreenConnected(screenSession->ConvertToScreenInfo());
         if (deathRecipient_ == nullptr) {
-            WLOGFI("SCB: ScreenSessionManager::CreateVirtualScreen Create deathRecipient");
+            WLOGFI("CreateVirtualScreen Create deathRecipient");
             deathRecipient_ =
                 new AgentDeathRecipient([this](const sptr<IRemoteObject>& agent) { OnRemoteDied(agent); });
         }
@@ -1503,7 +1731,7 @@ ScreenId ScreenSessionManager::CreateVirtualScreen(VirtualScreenOption option,
         }
         screenAgentMap_[displayManagerAgent].emplace_back(smsScreenId);
     } else {
-        WLOGFI("SCB: ScreenSessionManager::CreateVirtualScreen id: %{public}" PRIu64" in screenIdManager_", rsId);
+        WLOGFI("CreateVirtualScreen id: %{public}" PRIu64" in screenIdManager_", rsId);
     }
     return smsScreenId;
 }
@@ -1515,7 +1743,7 @@ DMError ScreenSessionManager::SetVirtualScreenSurface(ScreenId screenId, sptr<IB
         WLOGFE("set virtual screenSurface permission denied!");
         return DMError::DM_ERROR_NOT_SYSTEM_APP;
     }
-    WLOGFI("SCB: ScreenSessionManager::SetVirtualScreenSurface ENTER");
+    WLOGFI("SetVirtualScreenSurface ENTER");
     ScreenId rsScreenId;
     int32_t res = -1;
     if (screenIdManager_.ConvertToRsScreenId(screenId, rsScreenId)) {
@@ -1523,7 +1751,26 @@ DMError ScreenSessionManager::SetVirtualScreenSurface(ScreenId screenId, sptr<IB
         res = rsInterface_.SetVirtualScreenSurface(rsScreenId, pSurface);
     }
     if (res != 0) {
-        WLOGE("SCB: ScreenSessionManager::SetVirtualScreenSurface failed in RenderService");
+        WLOGE("SetVirtualScreenSurface failed in RenderService");
+        return DMError::DM_ERROR_RENDER_SERVICE_FAILED;
+    }
+    return DMError::DM_OK;
+}
+
+DMError ScreenSessionManager::SetVirtualMirrorScreenScaleMode(ScreenId screenId, ScreenScaleMode scaleMode)
+{
+    if (!SessionPermission::IsSystemCalling()) {
+        WLOGFE("permission denied!");
+        return DMError::DM_ERROR_NOT_SYSTEM_APP;
+    }
+    ScreenId rsScreenId;
+    if (!screenIdManager_.ConvertToRsScreenId(screenId, rsScreenId)) {
+        WLOGFE("No corresponding rsId");
+        return DMError::DM_ERROR_INVALID_PARAM;
+    }
+    bool res = rsInterface_.SetVirtualMirrorScreenScaleMode(rsScreenId, scaleMode);
+    if (!res) {
+        WLOGE("failed in RenderService");
         return DMError::DM_ERROR_RENDER_SERVICE_FAILED;
     }
     return DMError::DM_OK;
@@ -1535,7 +1782,7 @@ DMError ScreenSessionManager::SetVirtualMirrorScreenCanvasRotation(ScreenId scre
         WLOGFE("SetVirtualMirrorScreenCanvasRotation denied!");
         return DMError::DM_ERROR_NOT_SYSTEM_APP;
     }
-    WLOGFI("SCB: ScreenSessionManager::SetVirtualMirrorScreenCanvasRotation ENTER");
+    WLOGFI("SetVirtualMirrorScreenCanvasRotation ENTER");
 
     bool res = false;
     ScreenId rsScreenId;
@@ -1585,10 +1832,8 @@ DMError ScreenSessionManager::DestroyVirtualScreen(ScreenId screenId)
     }
 
     // virtual screen destroy callback to notify scb
-    WLOGFI("destroy callback virtual screen");
+    WLOGFI("destroy virtual screen");
     OnVirtualScreenChange(screenId, ScreenEvent::DISCONNECTED);
-
-    WLOGI("SCB: ScreenSessionManager::DestroyVirtualScreen Enter");
     std::lock_guard<std::recursive_mutex> lock(screenSessionMapMutex_);
     ScreenId rsScreenId = SCREEN_ID_INVALID;
     screenIdManager_.ConvertToRsScreenId(screenId, rsScreenId);
@@ -1611,6 +1856,10 @@ DMError ScreenSessionManager::DestroyVirtualScreen(ScreenId screenId)
     }
     HITRACE_METER_FMT(HITRACE_TAG_WINDOW_MANAGER, "ssm:DestroyVirtualScreen(%" PRIu64")", screenId);
     if (rsScreenId != SCREEN_ID_INVALID && GetScreenSession(screenId) != nullptr) {
+        auto screen = GetScreenSession(screenId);
+        if (CheckScreenInScreenGroup(screen)) {
+            NotifyDisplayDestroy(screenId);
+        }
         auto smsScreenMapIter = screenSessionMap_.find(screenId);
         if (smsScreenMapIter != screenSessionMap_.end()) {
             auto screenGroup = RemoveFromGroupLocked(smsScreenMapIter->second);
@@ -1620,13 +1869,13 @@ DMError ScreenSessionManager::DestroyVirtualScreen(ScreenId screenId)
             }
             screenSessionMap_.erase(smsScreenMapIter);
             NotifyScreenDisconnected(screenId);
-            WLOGFI("SCB: ScreenSessionManager::DestroyVirtualScreen id: %{public}" PRIu64"", screenId);
+            WLOGFI("DestroyVirtualScreen id: %{public}" PRIu64"", screenId);
         }
     }
     screenIdManager_.DeleteScreenId(screenId);
 
     if (rsScreenId == SCREEN_ID_INVALID) {
-        WLOGFE("SCB: ScreenSessionManager::DestroyVirtualScreen: No corresponding rsScreenId");
+        WLOGFE("DestroyVirtualScreen: No corresponding rsScreenId");
         return DMError::DM_ERROR_INVALID_PARAM;
     }
     rsInterface_.RemoveVirtualScreen(rsScreenId);
@@ -1635,13 +1884,12 @@ DMError ScreenSessionManager::DestroyVirtualScreen(ScreenId screenId)
 
 DMError ScreenSessionManager::DisableMirror(bool disableOrNot)
 {
-    WLOGFI("SCB:ScreenSessionManager::DisableMirror %{public}d", disableOrNot);
+    WLOGFI("DisableMirror %{public}d", disableOrNot);
     if (!SessionPermission::IsSystemCalling()) {
         WLOGFI("DisableMirror permission denied!");
         return DMError::DM_ERROR_NOT_SYSTEM_APP;
     }
-    WLOGFI("SCB:ScreenSessionManager::DisableMirror enter %{public}d", disableOrNot);
-    disableMirrorOrNot_ = disableOrNot;
+    WLOGFI("DisableMirror enter %{public}d", disableOrNot);
     if (disableOrNot) {
         std::vector<ScreenId> screenIds;
         auto allScreenIds = GetAllScreenIds();
@@ -1656,41 +1904,61 @@ DMError ScreenSessionManager::DisableMirror(bool disableOrNot)
     return DMError::DM_OK;
 }
 
+void ScreenSessionManager::MirrorSwitchNotify(ScreenId screenId)
+{
+    auto mirrorScreen = GetScreenSession(screenId);
+    if (mirrorScreen != nullptr && mirrorScreen->GetVirtualScreenFlag() == VirtualScreenFlag::CAST) {
+        mirrorScreen->SetScreenCombination(ScreenCombination::SCREEN_MIRROR);
+        NotifyScreenChanged(mirrorScreen->ConvertToScreenInfo(), ScreenChangeEvent::SCREEN_SWITCH_CHANGE);
+    }
+}
+
 DMError ScreenSessionManager::MakeMirror(ScreenId mainScreenId, std::vector<ScreenId> mirrorScreenIds,
                                          ScreenId& screenGroupId)
 {
-    WLOGFI("SCB:ScreenSessionManager::MakeMirror enter!");
+    WLOGFI("MakeMirror enter!");
     if (!SessionPermission::IsSystemCalling() && !SessionPermission::IsStartByHdcd()) {
-        WLOGFE("SCB:ScreenSessionManager::MakeMirror permission denied!");
+        WLOGFE("MakeMirror permission denied!");
         return DMError::DM_ERROR_NOT_SYSTEM_APP;
     }
-    if (disableMirrorOrNot_) {
-        WLOGFW("SCB:ScreenSessionManager::MakeMirror was disabled!");
+    if (system::GetBoolParameter("persist.edm.disallow_mirror", false)) {
+        WLOGFW("MakeMirror was disabled by edm!");
         return DMError::DM_ERROR_INVALID_PERMISSION;
     }
-    WLOGFI("SCB:ScreenSessionManager::MakeMirror mainScreenId :%{public}" PRIu64"", mainScreenId);
+
+    WLOGFI("MakeMirror mainScreenId :%{public}" PRIu64"", mainScreenId);
     auto allMirrorScreenIds = GetAllValidScreenIds(mirrorScreenIds);
     auto iter = std::find(allMirrorScreenIds.begin(), allMirrorScreenIds.end(), mainScreenId);
     if (iter != allMirrorScreenIds.end()) {
         allMirrorScreenIds.erase(iter);
     }
+    for (ScreenId screenId : mirrorScreenIds) {
+        auto screen = GetScreenSession(screenId);
+        if (screen == nullptr || screen->GetVirtualScreenFlag() != VirtualScreenFlag::CAST) {
+            continue;
+        }
+        OnVirtualScreenChange(screenId, ScreenEvent::DISCONNECTED);
+    }
     HITRACE_METER_FMT(HITRACE_TAG_WINDOW_MANAGER, "ssm:MakeMirror");
     auto mainScreen = GetScreenSession(mainScreenId);
     if (mainScreen == nullptr || allMirrorScreenIds.empty()) {
-        WLOGFE("SCB:ScreenSessionManager::MakeMirror fail. mainScreen :%{public}" PRIu64", screens size:%{public}u",
+        WLOGFE("MakeMirror fail. mainScreen :%{public}" PRIu64", screens size:%{public}u",
             mainScreenId, static_cast<uint32_t>(allMirrorScreenIds.size()));
         return DMError::DM_ERROR_INVALID_PARAM;
     }
     DMError ret = SetMirror(mainScreenId, allMirrorScreenIds);
     if (ret != DMError::DM_OK) {
-        WLOGFE("SCB:ScreenSessionManager::MakeMirror set mirror failed.");
+        WLOGFE("MakeMirror set mirror failed.");
         return ret;
     }
     if (GetAbstractScreenGroup(mainScreen->groupSmsId_) == nullptr) {
-        WLOGFE("SCB:ScreenSessionManager::MakeMirror get screen group failed.");
+        WLOGFE("MakeMirror get screen group failed.");
         return DMError::DM_ERROR_NULLPTR;
     }
     screenGroupId = mainScreen->groupSmsId_;
+    for (ScreenId screenId : allMirrorScreenIds) {
+        MirrorSwitchNotify(screenId);
+    }
     return DMError::DM_OK;
 }
 
@@ -1702,13 +1970,13 @@ DMError ScreenSessionManager::StopMirror(const std::vector<ScreenId>& mirrorScre
     }
     auto allMirrorScreenIds = GetAllValidScreenIds(mirrorScreenIds);
     if (allMirrorScreenIds.empty()) {
-        WLOGFI("SCB: StopMirror done. screens' size:%{public}u", static_cast<uint32_t>(allMirrorScreenIds.size()));
+        WLOGFI("StopMirror done. screens' size:%{public}u", static_cast<uint32_t>(allMirrorScreenIds.size()));
         return DMError::DM_OK;
     }
 
     DMError ret = StopScreens(allMirrorScreenIds, ScreenCombination::SCREEN_MIRROR);
     if (ret != DMError::DM_OK) {
-        WLOGFE("SCB: StopMirror failed.");
+        WLOGFE("StopMirror failed.");
         return ret;
     }
 
@@ -1718,24 +1986,24 @@ DMError ScreenSessionManager::StopMirror(const std::vector<ScreenId>& mirrorScre
 DMError ScreenSessionManager::StopScreens(const std::vector<ScreenId>& screenIds, ScreenCombination stopCombination)
 {
     for (ScreenId screenId : screenIds) {
-        WLOGFI("SCB: StopMirror ScreenId: %{public}" PRIu64"", screenId);
+        WLOGFI("StopScreens ScreenId: %{public}" PRIu64"", screenId);
         auto screen = GetScreenSession(screenId);
         if (screen == nullptr) {
-            WLOGFW("SCB: StopMirror screen:%{public}" PRIu64" is nullptr", screenId);
+            WLOGFW("StopScreens screen:%{public}" PRIu64" is nullptr", screenId);
             continue;
         }
         sptr<ScreenSessionGroup> screenGroup = GetAbstractScreenGroup(screen->groupSmsId_);
         if (!screenGroup) {
-            WLOGFW("SCB: StopMirror groupDmsId:%{public}" PRIu64"is not in smsScreenGroupMap_", screen->groupSmsId_);
+            WLOGFW("StopScreens groupDmsId:%{public}" PRIu64"is not in smsScreenGroupMap_", screen->groupSmsId_);
             continue;
         }
         if (screenGroup->combination_ != stopCombination) {
-            WLOGFW("SCB: StopMirror try to stop screen in another combination");
+            WLOGFW("StopScreens try to stop screen in another combination");
             continue;
         }
         if (screenGroup->combination_ == ScreenCombination::SCREEN_MIRROR &&
             screen->screenId_ == screenGroup->mirrorScreenId_) {
-            WLOGFW("SCB: StopMirror try to stop main mirror screen");
+            WLOGFW("StopScreens try to stop main mirror screen");
             continue;
         }
         bool res = RemoveChildFromGroup(screen, screenGroup);
@@ -1746,22 +2014,62 @@ DMError ScreenSessionManager::StopScreens(const std::vector<ScreenId>& screenIds
     return DMError::DM_OK;
 }
 
-DMError ScreenSessionManager::MakeUniqueScreen(const std::vector<ScreenId>& screenIds)
+VirtualScreenFlag ScreenSessionManager::GetVirtualScreenFlag(ScreenId screenId)
 {
-    WLOGFI("SCB:ScreenSessionManager::MakeUniqueScreen enter!");
-    if (screenIds.empty()) {
-        WLOGFE("screen is empty");
+    if (!SessionPermission::IsSystemCalling()) {
+        WLOGFE("permission denied!");
+        return VirtualScreenFlag::DEFAULT;
+    }
+    auto screen = GetScreenSession(screenId);
+    if (screen == nullptr) {
+        WLOGFE("get virtual screen flag screen session null");
+        return VirtualScreenFlag::DEFAULT;
+    }
+    return screen->GetVirtualScreenFlag();
+}
+
+DMError ScreenSessionManager::SetVirtualScreenFlag(ScreenId screenId, VirtualScreenFlag screenFlag)
+{
+    if (!SessionPermission::IsSystemCalling()) {
+        WLOGFE("permission denied!");
+        return DMError::DM_ERROR_NOT_SYSTEM_APP;
+    }
+    if (screenFlag < VirtualScreenFlag::DEFAULT || screenFlag >= VirtualScreenFlag::MAX) {
+        WLOGFE("set virtual screen flag range error");
         return DMError::DM_ERROR_INVALID_PARAM;
     }
-    ScreenId mainScreenId = GetDefaultScreenId();
-    ScreenId uniqueScreenId = screenIds[0];
-    WLOGFI("MainScreenId %{public}" PRIu64" unique screenId %{public}" PRIu64".", mainScreenId, uniqueScreenId);
+    auto screen = GetScreenSession(screenId);
+    if (screen == nullptr) {
+        WLOGFE("set virtual screen flag screen session null");
+        return DMError::DM_ERROR_INVALID_PARAM;
+    }
+    screen->SetVirtualScreenFlag(screenFlag);
+    return DMError::DM_OK;
+}
 
+DMError ScreenSessionManager::MirrorUniqueSwitch(const std::vector<ScreenId>& screenIds)
+{
+    WLOGFI("MirrorUniqueSwitch enter");
     auto defaultScreen = GetDefaultScreenSession();
     if (!defaultScreen) {
         WLOGFE("Default screen is nullptr");
         return DMError::DM_ERROR_NULLPTR;
     }
+    defaultScreen->groupSmsId_ = 1;
+    std::lock_guard<std::recursive_mutex> lock(screenSessionMapMutex_);
+    auto iter = smsScreenGroupMap_.find(defaultScreen->groupSmsId_);
+    if (iter != smsScreenGroupMap_.end()) {
+        smsScreenGroupMap_.erase(iter);
+    }
+    for (ScreenId screenId : screenIds) {
+        auto screen = GetScreenSession(screenId);
+        if (screen == nullptr || screen->GetVirtualScreenFlag() != VirtualScreenFlag::CAST) {
+            continue;
+        }
+        OnVirtualScreenChange(screenId, ScreenEvent::DISCONNECTED);
+    }
+    ScreenId uniqueScreenId = screenIds[0];
+    WLOGFI("disconnect virtual screen end make unique screenId %{public}" PRIu64".", uniqueScreenId);
     auto group = GetAbstractScreenGroup(defaultScreen->groupSmsId_);
     if (group == nullptr) {
         group = AddToGroupLocked(defaultScreen);
@@ -1775,20 +2083,64 @@ DMError ScreenSessionManager::MakeUniqueScreen(const std::vector<ScreenId>& scre
     std::vector<Point> startPoints;
     startPoints.insert(startPoints.begin(), screenIds.size(), point);
     ChangeScreenGroup(group, screenIds, startPoints, true, ScreenCombination::SCREEN_UNIQUE);
-
+    auto uniqueScreen = GetScreenSession(uniqueScreenId);
+    if (uniqueScreen != nullptr && uniqueScreen->GetVirtualScreenFlag() == VirtualScreenFlag::CAST) {
+        uniqueScreen->SetScreenCombination(ScreenCombination::SCREEN_UNIQUE);
+        NotifyScreenChanged(uniqueScreen->ConvertToScreenInfo(), ScreenChangeEvent::SCREEN_SWITCH_CHANGE);
+    }
     // virtual screen create callback to notify scb
     OnVirtualScreenChange(uniqueScreenId, ScreenEvent::CONNECTED);
     return DMError::DM_OK;
 }
 
+DMError ScreenSessionManager::MakeUniqueScreen(const std::vector<ScreenId>& screenIds)
+{
+    if (!SessionPermission::IsSystemCalling() && !SessionPermission::IsStartByHdcd()) {
+        WLOGFE("MakeUniqueScreen permission denied!");
+        return DMError::DM_ERROR_NOT_SYSTEM_APP;
+    }
+    WLOGFI("MakeUniqueScreen enter!");
+    if (screenIds.empty()) {
+        WLOGFE("MakeUniqueScreen screen is empty");
+        return DMError::DM_ERROR_INVALID_PARAM;
+    }
+    ScreenId uniqueScreenId = screenIds[0];
+    auto uniqueScreen = GetScreenSession(uniqueScreenId);
+    if (uniqueScreen != nullptr && uniqueScreen->GetVirtualScreenFlag() == VirtualScreenFlag::CAST) {
+        return MirrorUniqueSwitch(screenIds);
+    }
+    for (auto screenId : screenIds) {
+        ScreenId rsScreenId = SCREEN_ID_INVALID;
+        bool res = ConvertScreenIdToRsScreenId(screenId, rsScreenId);
+        WLOGFI("unique screenId: %{public}" PRIu64" rsScreenId: %{public}" PRIu64"", screenId, rsScreenId);
+        if (!res) {
+            WLOGFE("convert screenId to rsScreenId failed");
+            continue;
+        }
+        auto screenSession = GetScreenSession(screenId);
+        if (!screenSession) {
+            WLOGFE("screen session is nullptr");
+            continue;
+        }
+        screenSession->SetDisplayNodeScreenId(rsScreenId);
+        // notify scb to build Screen widget
+        OnVirtualScreenChange(screenId, ScreenEvent::CONNECTED);
+    }
+    auto transactionProxy = RSTransactionProxy::GetInstance();
+    if (transactionProxy != nullptr) {
+        WLOGFD("MakeUniqueScreen flush data");
+        transactionProxy->FlushImplicitTransaction();
+    }
+    return DMError::DM_OK;
+}
 
 DMError ScreenSessionManager::MakeExpand(std::vector<ScreenId> screenId,
                                          std::vector<Point> startPoint,
                                          ScreenId& screenGroupId)
 {
-    WLOGFI("SCB:ScreenSessionManager::MakeExpand enter!");
+    WLOGFI("MakeExpand enter!");
     if (!SessionPermission::IsSystemCalling() && !SessionPermission::IsStartByHdcd()) {
-        WLOGFE("SCB:ScreenSessionManager::MakeExpand permission denied!");
+        WLOGFE("MakeExpand permission denied!");
         return DMError::DM_ERROR_NOT_SYSTEM_APP;
     }
     if (screenId.empty() || startPoint.empty() || screenId.size() != startPoint.size()) {
@@ -1868,13 +2220,13 @@ DMError ScreenSessionManager::StopExpand(const std::vector<ScreenId>& expandScre
     }
     auto allExpandScreenIds = GetAllValidScreenIds(expandScreenIds);
     if (allExpandScreenIds.empty()) {
-        WLOGFI("SCB: StopExpand done. screens' size:%{public}u", static_cast<uint32_t>(allExpandScreenIds.size()));
+        WLOGFI("StopExpand done. screens' size:%{public}u", static_cast<uint32_t>(allExpandScreenIds.size()));
         return DMError::DM_OK;
     }
 
     DMError ret = StopScreens(allExpandScreenIds, ScreenCombination::SCREEN_EXPAND);
     if (ret != DMError::DM_OK) {
-        WLOGFE("SCB: StopExpand stop expand failed.");
+        WLOGFE("StopExpand stop expand failed.");
         return ret;
     }
 
@@ -1921,16 +2273,16 @@ ScreenId ScreenSessionManager::ScreenIdManager::CreateAndGetNewScreenId(ScreenId
 {
     std::unique_lock lock(screenIdMapMutex_);
     ScreenId smsScreenId = smsScreenCount_++;
-    WLOGFI("SCB: ScreenSessionManager::CreateAndGetNewScreenId screenId: %{public}" PRIu64"", smsScreenId);
+    WLOGFI("CreateAndGetNewScreenId screenId: %{public}" PRIu64"", smsScreenId);
     if (sms2RsScreenIdMap_.find(smsScreenId) != sms2RsScreenIdMap_.end()) {
-        WLOGFW("SCB: ScreenSessionManager::CreateAndGetNewScreenId screenId: %{public}" PRIu64" exit", smsScreenId);
+        WLOGFW("CreateAndGetNewScreenId screenId: %{public}" PRIu64" exit", smsScreenId);
     }
     sms2RsScreenIdMap_[smsScreenId] = rsScreenId;
     if (rsScreenId == SCREEN_ID_INVALID) {
         return smsScreenId;
     }
     if (rs2SmsScreenIdMap_.find(rsScreenId) != rs2SmsScreenIdMap_.end()) {
-        WLOGFW("SCB: ScreenSessionManager::CreateAndGetNewScreenId rsScreenId: %{public}" PRIu64" exit", rsScreenId);
+        WLOGFW("CreateAndGetNewScreenId rsScreenId: %{public}" PRIu64" exit", rsScreenId);
     }
     rs2SmsScreenIdMap_[rsScreenId] = smsScreenId;
     return smsScreenId;
@@ -1965,12 +2317,12 @@ bool ScreenSessionManager::ScreenIdManager::HasRsScreenId(ScreenId smsScreenId) 
 sptr<ScreenSession> ScreenSessionManager::InitVirtualScreen(ScreenId smsScreenId, ScreenId rsId,
     VirtualScreenOption option)
 {
-    WLOGFI("SCB: ScreenSessionManager::InitVirtualScreen: Enter");
+    WLOGFI("InitVirtualScreen: Enter");
     sptr<ScreenSession> screenSession =
         new(std::nothrow) ScreenSession(option.name_, smsScreenId, rsId, GetDefaultScreenId());
     sptr<SupportedScreenModes> info = new(std::nothrow) SupportedScreenModes();
     if (screenSession == nullptr || info == nullptr) {
-        WLOGFI("SCB: ScreenSessionManager::InitVirtualScreen: new screenSession or info failed");
+        WLOGFI("InitVirtualScreen: new screenSession or info failed");
         screenIdManager_.DeleteScreenId(smsScreenId);
         rsInterface_.RemoveVirtualScreen(rsId);
         return nullptr;
@@ -1986,6 +2338,7 @@ sptr<ScreenSession> ScreenSessionManager::InitVirtualScreen(ScreenId smsScreenId
     screenSession->SetScreenType(ScreenType::VIRTUAL);
     screenSession->SetVirtualPixelRatio(option.density_);
     screenSession->SetDisplayBoundary(RectF(0, 0, option.width_, option.height_), 0);
+    screenSession->RegisterScreenChangeListener(this);
     return screenSession;
 }
 
@@ -1994,13 +2347,13 @@ bool ScreenSessionManager::InitAbstractScreenModesInfo(sptr<ScreenSession>& scre
     std::vector<RSScreenModeInfo> allModes = rsInterface_.GetScreenSupportedModes(
         screenIdManager_.ConvertToRsScreenId(screenSession->screenId_));
     if (allModes.size() == 0) {
-        WLOGE("SCB: allModes.size() == 0, screenId=%{public}" PRIu64"", screenSession->rsId_);
+        WLOGE("allModes.size() == 0, screenId=%{public}" PRIu64"", screenSession->rsId_);
         return false;
     }
     for (const RSScreenModeInfo& rsScreenModeInfo : allModes) {
         sptr<SupportedScreenModes> info = new(std::nothrow) SupportedScreenModes();
         if (info == nullptr) {
-            WLOGFE("SCB: ScreenSessionManager::InitAbstractScreenModesInfo:create SupportedScreenModes failed");
+            WLOGFE("InitAbstractScreenModesInfo:create SupportedScreenModes failed");
             return false;
         }
         info->id_ = static_cast<uint32_t>(rsScreenModeInfo.GetScreenModeId());
@@ -2008,13 +2361,13 @@ bool ScreenSessionManager::InitAbstractScreenModesInfo(sptr<ScreenSession>& scre
         info->height_ = static_cast<uint32_t>(rsScreenModeInfo.GetScreenHeight());
         info->refreshRate_ = rsScreenModeInfo.GetScreenRefreshRate();
         screenSession->modes_.push_back(info);
-        WLOGI("SCB: fill screen idx:%{public}d w/h:%{public}d/%{public}d",
+        WLOGI("fill screen idx:%{public}d w/h:%{public}d/%{public}d",
             rsScreenModeInfo.GetScreenModeId(), info->width_, info->height_);
     }
     int32_t activeModeId = rsInterface_.GetScreenActiveMode(screenSession->rsId_).GetScreenModeId();
-    WLOGI("SCB: ScreenSessionManager::InitAbstractScreenModesInfo: fill screen activeModeId:%{public}d", activeModeId);
+    WLOGI("InitAbstractScreenModesInfo: fill screen activeModeId:%{public}d", activeModeId);
     if (static_cast<std::size_t>(activeModeId) >= allModes.size()) {
-        WLOGE("SCB: activeModeId exceed, screenId=%{public}" PRIu64", activeModeId:%{public}d/%{public}ud",
+        WLOGE("activeModeId exceed, screenId=%{public}" PRIu64", activeModeId:%{public}d/%{public}ud",
             screenSession->rsId_, activeModeId, static_cast<uint32_t>(allModes.size()));
         return false;
     }
@@ -2027,21 +2380,21 @@ sptr<ScreenSession> ScreenSessionManager::InitAndGetScreen(ScreenId rsScreenId)
     std::lock_guard<std::recursive_mutex> lock(screenSessionMapMutex_);
     ScreenId smsScreenId = screenIdManager_.CreateAndGetNewScreenId(rsScreenId);
     RSScreenCapability screenCapability = rsInterface_.GetScreenCapability(rsScreenId);
-    WLOGFD("SCB: Screen name is %{public}s, phyWidth is %{public}u, phyHeight is %{public}u",
+    WLOGFI("Screen name is %{public}s, phyWidth is %{public}u, phyHeight is %{public}u",
         screenCapability.GetName().c_str(), screenCapability.GetPhyWidth(), screenCapability.GetPhyHeight());
     sptr<ScreenSession> screenSession =
         new(std::nothrow) ScreenSession(screenCapability.GetName(), smsScreenId, rsScreenId, GetDefaultScreenId());
     if (screenSession == nullptr) {
-        WLOGFE("SCB: ScreenSessionManager::InitAndGetScreen: screenSession == nullptr.");
+        WLOGFE("InitAndGetScreen: screenSession == nullptr.");
         screenIdManager_.DeleteScreenId(smsScreenId);
         return nullptr;
     }
     if (!InitAbstractScreenModesInfo(screenSession)) {
         screenIdManager_.DeleteScreenId(smsScreenId);
-        WLOGFE("SCB: ScreenSessionManager::InitAndGetScreen: InitAndGetScreen failed.");
+        WLOGFE("InitAndGetScreen: InitAndGetScreen failed.");
         return nullptr;
     }
-    WLOGI("SCB: InitAndGetScreen: screenSessionMap_ add screenId=%{public}" PRIu64"", smsScreenId);
+    WLOGI("InitAndGetScreen: screenSessionMap_ add screenId=%{public}" PRIu64"", smsScreenId);
     screenSessionMap_.insert(std::make_pair(smsScreenId, screenSession));
     return screenSession;
 }
@@ -2149,7 +2502,7 @@ bool ScreenSessionManager::RemoveChildFromGroup(sptr<ScreenSession> screen, sptr
 {
     bool res = screenGroup->RemoveChild(screen);
     if (!res) {
-        WLOGE("RemoveFromGroupLocked. remove screen:%{public}" PRIu64" failed from screenGroup:%{public}" PRIu64".",
+        WLOGE("RemoveChildFromGroup. remove screen:%{public}" PRIu64" failed from screenGroup:%{public}" PRIu64".",
               screen->screenId_, screen->groupSmsId_);
         return false;
     }
@@ -2158,7 +2511,7 @@ bool ScreenSessionManager::RemoveChildFromGroup(sptr<ScreenSession> screen, sptr
         std::lock_guard<std::recursive_mutex> lock(screenSessionMapMutex_);
         smsScreenGroupMap_.erase(screenGroup->screenId_);
         screenSessionMap_.erase(screenGroup->screenId_);
-        WLOGE("SCB: RemoveFromGroupLocked. screenSessionMap_ remove screen:%{public}" PRIu64"", screenGroup->screenId_);
+        WLOGE("RemoveChildFromGroup. screenSessionMap_ remove screen:%{public}" PRIu64"", screenGroup->screenId_);
     }
     return true;
 }
@@ -2168,7 +2521,7 @@ DMError ScreenSessionManager::SetMirror(ScreenId screenId, std::vector<ScreenId>
     WLOGI("SetMirror, screenId:%{public}" PRIu64"", screenId);
     sptr<ScreenSession> screen = GetScreenSession(screenId);
     if (screen == nullptr || screen->GetScreenProperty().GetScreenType() != ScreenType::REAL) {
-        WLOGFE("screen is nullptr, or screenType is not real.");
+        WLOGFE("SetMirror screen is nullptr, or screenType is not real.");
         return DMError::DM_ERROR_NULLPTR;
     }
     screen->groupSmsId_ = 1;
@@ -2176,7 +2529,7 @@ DMError ScreenSessionManager::SetMirror(ScreenId screenId, std::vector<ScreenId>
     if (group == nullptr) {
         group = AddToGroupLocked(screen);
         if (group == nullptr) {
-            WLOGFE("group is nullptr");
+            WLOGFE("SetMirror group is nullptr");
             return DMError::DM_ERROR_NULLPTR;
         }
         NotifyScreenGroupChanged(screen->ConvertToScreenInfo(), ScreenGroupChangeEvent::ADD_TO_GROUP);
@@ -2203,6 +2556,19 @@ sptr<ScreenSessionGroup> ScreenSessionManager::GetAbstractScreenGroup(ScreenId s
     return iter->second;
 }
 
+bool ScreenSessionManager::CheckScreenInScreenGroup(sptr<ScreenSession> screen) const
+{
+    std::lock_guard<std::recursive_mutex> lock(screenSessionMapMutex_);
+    auto groupSmsId = screen->groupSmsId_;
+    auto iter = smsScreenGroupMap_.find(groupSmsId);
+    if (iter == smsScreenGroupMap_.end()) {
+        WLOGFE("groupSmsId:%{public}" PRIu64"is not in smsScreenGroupMap_.", groupSmsId);
+        return false;
+    }
+    sptr<ScreenSessionGroup> screenGroup = iter->second;
+    return screenGroup->HasChild(screen->screenId_);
+}
+
 void ScreenSessionManager::ChangeScreenGroup(sptr<ScreenSessionGroup> group, const std::vector<ScreenId>& screens,
     const std::vector<Point>& startPoints, bool filterScreen, ScreenCombination combination)
 {
@@ -2211,18 +2577,20 @@ void ScreenSessionManager::ChangeScreenGroup(sptr<ScreenSessionGroup> group, con
     std::vector<Point> addChildPos;
     for (uint64_t i = 0; i != screens.size(); i++) {
         ScreenId screenId = screens[i];
-        WLOGFI("ScreenId: %{public}" PRIu64"", screenId);
+        WLOGFI("ChangeScreenGroup ScreenId: %{public}" PRIu64"", screenId);
         auto screen = GetScreenSession(screenId);
         if (screen == nullptr) {
-            WLOGFE("screen:%{public}" PRIu64" is nullptr", screenId);
+            WLOGFE("ChangeScreenGroup screen:%{public}" PRIu64" is nullptr", screenId);
             continue;
         }
-        WLOGFI("Screen->groupSmsId_: %{public}" PRIu64"", screen->groupSmsId_);
+        WLOGFI("ChangeScreenGroup Screen->groupSmsId_: %{public}" PRIu64"", screen->groupSmsId_);
         screen->groupSmsId_ = 1;
         if (filterScreen && screen->groupSmsId_ == group->screenId_ && group->HasChild(screen->screenId_)) {
             continue;
         }
-        NotifyDisplayDestroy(screenId);
+        if (CheckScreenInScreenGroup(screen)) {
+            NotifyDisplayDestroy(screenId);
+        }
         auto originGroup = RemoveFromGroupLocked(screen);
         addChildPos.emplace_back(startPoints[i]);
         removeChildResMap[screenId] = originGroup != nullptr;
@@ -2246,7 +2614,7 @@ void ScreenSessionManager::AddScreenToGroup(sptr<ScreenSessionGroup> group,
             continue;
         }
         Point expandPoint = addChildPos[i];
-        WLOGFI("screenId: %{public}" PRIu64", Point: %{public}d, %{public}d",
+        WLOGFI("AddScreenToGroup screenId: %{public}" PRIu64", Point: %{public}d, %{public}d",
             screen->screenId_, expandPoint.posX_, expandPoint.posY_);
         bool addChildRes = group->AddChild(screen, expandPoint, GetScreenSession(GetDefaultScreenId()));
         if (removeChildResMap[screenId] && addChildRes) {
@@ -2271,9 +2639,9 @@ void ScreenSessionManager::AddScreenToGroup(sptr<ScreenSessionGroup> group,
 
 void ScreenSessionManager::RemoveVirtualScreenFromGroup(std::vector<ScreenId> screens)
 {
-    WLOGFI("SCB: ScreenSessionManager::RemoveVirtualScreenFromGroup enter!");
+    WLOGFI("RemoveVirtualScreenFromGroup enter!");
     if (!SessionPermission::IsSystemCalling()) {
-        WLOGFE("SCB: ScreenSessionManager::RemoveVirtualScreenFromGroup permission denied!");
+        WLOGFE("RemoveVirtualScreenFromGroup permission denied!");
         return;
     }
     if (screens.empty()) {
@@ -2303,11 +2671,11 @@ const std::shared_ptr<RSDisplayNode> ScreenSessionManager::GetRSDisplayNodeByScr
     static std::shared_ptr<RSDisplayNode> notFound = nullptr;
     sptr<ScreenSession> screen = GetScreenSession(smsScreenId);
     if (screen == nullptr) {
-        WLOGFE("SCB: ScreenSessionManager::GetRSDisplayNodeByScreenId screen == nullptr!");
+        WLOGFE("GetRSDisplayNodeByScreenId screen == nullptr!");
         return notFound;
     }
     if (screen->GetDisplayNode() == nullptr) {
-        WLOGFE("SCB: ScreenSessionManager::GetRSDisplayNodeByScreenId displayNode_ == nullptr!");
+        WLOGFE("GetRSDisplayNodeByScreenId displayNode_ == nullptr!");
         return notFound;
     }
     WLOGI("GetRSDisplayNodeByScreenId: screen: %{public}" PRIu64", nodeId: %{public}" PRIu64" ",
@@ -2324,15 +2692,15 @@ std::shared_ptr<Media::PixelMap> ScreenSessionManager::GetScreenSnapshot(Display
         for (auto sessionIt : screenSessionMap_) {
             auto screenSession = sessionIt.second;
             if (screenSession == nullptr) {
-                WLOGFE("SCB: ScreenSessionManager::GetScreenSnapshot screenSession is nullptr!");
+                WLOGFE("GetScreenSnapshot screenSession is nullptr!");
                 continue;
             }
             sptr<DisplayInfo> displayInfo = screenSession->ConvertToDisplayInfo();
             if (displayInfo == nullptr) {
-                WLOGFE("SCB: ScreenSessionManager::GetScreenSnapshot displayInfo is nullptr!");
+                WLOGFE("GetScreenSnapshot displayInfo is nullptr!");
                 continue;
             }
-            WLOGI("SCB: GetScreenSnapshot: displayId %{public}" PRIu64"", displayInfo->GetDisplayId());
+            WLOGI("GetScreenSnapshot: displayId %{public}" PRIu64"", displayInfo->GetDisplayId());
             if (displayId == displayInfo->GetDisplayId()) {
                 displayNode = screenSession->GetDisplayNode();
                 screenId = sessionIt.first;
@@ -2341,23 +2709,23 @@ std::shared_ptr<Media::PixelMap> ScreenSessionManager::GetScreenSnapshot(Display
         }
     }
     if (screenId == SCREEN_ID_INVALID) {
-        WLOGFE("SCB: ScreenSessionManager::GetScreenSnapshot screenId == SCREEN_ID_INVALID!");
+        WLOGFE("GetScreenSnapshot screenId == SCREEN_ID_INVALID!");
         return nullptr;
     }
     if (displayNode == nullptr) {
-        WLOGFE("SCB: ScreenSessionManager::GetScreenSnapshot displayNode == nullptr!");
+        WLOGFE("GetScreenSnapshot displayNode == nullptr!");
         return nullptr;
     }
 
     std::shared_ptr<SurfaceCaptureFuture> callback = std::make_shared<SurfaceCaptureFuture>();
     bool ret = rsInterface_.TakeSurfaceCapture(displayNode, callback);
     if (!ret) {
-        WLOGFE("SCB: ScreenSessionManager::GetScreenSnapshot TakeSurfaceCapture failed");
+        WLOGFE("GetScreenSnapshot TakeSurfaceCapture failed");
         return nullptr;
     }
     std::shared_ptr<Media::PixelMap> screenshot = callback->GetResult(2000); // wait for <= 2000ms
     if (screenshot == nullptr) {
-        WLOGFE("SCB: Failed to get pixelmap from RS, return nullptr!");
+        WLOGFE("Failed to get pixelmap from RS, return nullptr!");
     }
 
     // notify dm listener
@@ -2371,18 +2739,10 @@ std::shared_ptr<Media::PixelMap> ScreenSessionManager::GetScreenSnapshot(Display
 
 std::shared_ptr<Media::PixelMap> ScreenSessionManager::GetDisplaySnapshot(DisplayId displayId, DmErrorCode* errorCode)
 {
-    WLOGFI("SCB: ScreenSessionManager::GetDisplaySnapshot ENTER!");
+    WLOGFD("ENTER!");
 
-    int32_t eventRet = HiSysEventWrite(
-        OHOS::HiviewDFX::HiSysEvent::Domain::WINDOW_MANAGER,
-        "GET_DISPLAY_SNAPSHOT",
-        OHOS::HiviewDFX::HiSysEvent::EventType::STATISTIC,
-        "PID", getpid(),
-        "UID", getuid());
-    WLOGI("GetDisplaySnapshot: Write HiSysEvent ret:%{public}d", eventRet);
-
-    if (disableDisplaySnapshotOrNot_) {
-        WLOGFW("SCB: ScreenSessionManager::GetDisplaySnapshot was disabled!");
+    if (system::GetBoolParameter("persist.edm.disallow_screenshot", false)) {
+        WLOGFI("GetDisplaySnapshot was disabled by edm!");
         return nullptr;
     }
     if ((Permission::IsSystemCalling() && Permission::CheckCallingPermission(SCREEN_CAPTURE_PERMISSION)) ||
@@ -2391,24 +2751,13 @@ std::shared_ptr<Media::PixelMap> ScreenSessionManager::GetDisplaySnapshot(Displa
         auto res = GetScreenSnapshot(displayId);
         if (res != nullptr) {
             NotifyScreenshot(displayId);
+            CheckAndSendHiSysEvent("GET_DISPLAY_SNAPSHOT", "ohos.screenshot");
         }
         return res;
     } else if (errorCode) {
         *errorCode = DmErrorCode::DM_ERROR_NO_PERMISSION;
     }
     return nullptr;
-}
-
-DMError ScreenSessionManager::DisableDisplaySnapshot(bool disableOrNot)
-{
-    WLOGFD("SCB: ScreenSessionManager::DisableDisplaySnapshot %{public}d", disableOrNot);
-    if (!SessionPermission::IsSystemCalling()) {
-        WLOGFE("DisableDisplaySnapshot permission denied!");
-        return DMError::DM_ERROR_NOT_SYSTEM_APP;
-    }
-    WLOGFI("SCB: ScreenSessionManager::DisableDisplaySnapshot enter %{public}d", disableOrNot);
-    disableDisplaySnapshotOrNot_ = disableOrNot;
-    return DMError::DM_OK;
 }
 
 bool ScreenSessionManager::OnRemoteDied(const sptr<IRemoteObject>& agent)
@@ -2452,12 +2801,12 @@ std::vector<ScreenId> ScreenSessionManager::GetAllValidScreenIds(const std::vect
 sptr<ScreenGroupInfo> ScreenSessionManager::GetScreenGroupInfoById(ScreenId screenId)
 {
     if (!SessionPermission::IsSystemCalling()) {
-        WLOGFE("SCB: ScreenSessionManager::GetScreenGroupInfoById permission denied!");
+        WLOGFE("GetScreenGroupInfoById permission denied!");
         return nullptr;
     }
     auto screenSessionGroup = GetAbstractScreenGroup(screenId);
     if (screenSessionGroup == nullptr) {
-        WLOGE("SCB: GetScreenGroupInfoById cannot find screenGroupInfo: %{public}" PRIu64"", screenId);
+        WLOGE("GetScreenGroupInfoById cannot find screenGroupInfo: %{public}" PRIu64"", screenId);
         return nullptr;
     }
     return screenSessionGroup->ConvertToScreenGroupInfo();
@@ -2466,11 +2815,11 @@ sptr<ScreenGroupInfo> ScreenSessionManager::GetScreenGroupInfoById(ScreenId scre
 void ScreenSessionManager::NotifyScreenConnected(sptr<ScreenInfo> screenInfo)
 {
     if (screenInfo == nullptr) {
-        WLOGFE("SCB: NotifyScreenConnected error, screenInfo is nullptr.");
+        WLOGFE("NotifyScreenConnected error, screenInfo is nullptr.");
         return;
     }
     auto task = [=] {
-        WLOGFI("SCB: NotifyScreenConnected,  screenId:%{public}" PRIu64"", screenInfo->GetScreenId());
+        WLOGFI("NotifyScreenConnected, screenId:%{public}" PRIu64"", screenInfo->GetScreenId());
         OnScreenConnect(screenInfo);
     };
     taskScheduler_->PostAsyncTask(task, "NotifyScreenConnected");
@@ -2479,7 +2828,7 @@ void ScreenSessionManager::NotifyScreenConnected(sptr<ScreenInfo> screenInfo)
 void ScreenSessionManager::NotifyScreenDisconnected(ScreenId screenId)
 {
     auto task = [=] {
-        WLOGFI("NotifyScreenDisconnected,  screenId:%{public}" PRIu64"", screenId);
+        WLOGFI("NotifyScreenDisconnected, screenId:%{public}" PRIu64"", screenId);
         OnScreenDisconnect(screenId);
     };
     taskScheduler_->PostAsyncTask(task, "NotifyScreenDisconnected");
@@ -2521,7 +2870,7 @@ void ScreenSessionManager::NotifyScreenGroupChanged(
     }
     std::string trigger = SysCapUtil::GetClientName();
     auto task = [=] {
-        WLOGFI("SCB: screenId:%{public}" PRIu64", trigger:[%{public}s]", screenInfo->GetScreenId(), trigger.c_str());
+        WLOGFI("screenId:%{public}" PRIu64", trigger:[%{public}s]", screenInfo->GetScreenId(), trigger.c_str());
         OnScreenGroupChange(trigger, screenInfo, event);
     };
     taskScheduler_->PostAsyncTask(task, "NotifyScreenGroupChanged:PID");
@@ -2535,7 +2884,7 @@ void ScreenSessionManager::NotifyScreenGroupChanged(
     }
     std::string trigger = SysCapUtil::GetClientName();
     auto task = [=] {
-        WLOGFI("SCB: trigger:[%{public}s]", trigger.c_str());
+        WLOGFI("trigger:[%{public}s]", trigger.c_str());
         OnScreenGroupChange(trigger, screenInfo, event);
     };
     taskScheduler_->PostAsyncTask(task, "NotifyScreenGroupChanged");
@@ -2560,6 +2909,11 @@ void ScreenSessionManager::NotifyPrivateSessionStateChanged(bool hasPrivate)
 
 void ScreenSessionManager::SetScreenPrivacyState(bool hasPrivate)
 {
+    if (!SessionPermission::IsSystemCalling() && !SessionPermission::IsStartByHdcd()) {
+        WLOGFE("SetScreenPrivacyState permission denied!");
+        return;
+    }
+    WLOGFI("SetScreenPrivacyState enter, hasPrivate: %{public}d", hasPrivate);
     ScreenId id = GetDefaultScreenId();
     auto screenSession = GetScreenSession(id);
     if (screenSession == nullptr) {
@@ -2573,13 +2927,13 @@ void ScreenSessionManager::SetScreenPrivacyState(bool hasPrivate)
 DMError ScreenSessionManager::HasPrivateWindow(DisplayId id, bool& hasPrivateWindow)
 {
     if (!SessionPermission::IsSystemCalling() && !SessionPermission::IsStartByHdcd()) {
-        WLOGFE("SCB: ScreenSessionManager HasPrivateWindow permission denied!");
+        WLOGFE("HasPrivateWindow permission denied!");
         return DMError::DM_ERROR_NOT_SYSTEM_APP;
     }
     std::vector<ScreenId> screenIds = GetAllScreenIds();
     auto iter = std::find(screenIds.begin(), screenIds.end(), id);
     if (iter == screenIds.end()) {
-        WLOGFE("invalid displayId");
+        WLOGFE("HasPrivateWindow invalid displayId");
         return DMError::DM_ERROR_INVALID_PARAM;
     }
     auto screenSession = GetScreenSession(id);
@@ -2587,7 +2941,7 @@ DMError ScreenSessionManager::HasPrivateWindow(DisplayId id, bool& hasPrivateWin
         return DMError::DM_ERROR_NULLPTR;
     }
     hasPrivateWindow = screenSession->HasPrivateSessionForeground();
-    WLOGFD("id: %{public}" PRIu64" has private window: %{public}u", id, static_cast<uint32_t>(hasPrivateWindow));
+    WLOGFI("id: %{public}" PRIu64" has private window: %{public}u", id, static_cast<uint32_t>(hasPrivateWindow));
     return DMError::DM_OK;
 }
 
@@ -2623,13 +2977,15 @@ void ScreenSessionManager::OnScreenGroupChange(const std::string& trigger,
 void ScreenSessionManager::OnScreenConnect(const sptr<ScreenInfo> screenInfo)
 {
     if (screenInfo == nullptr) {
+        WLOGFE("OnScreenConnect screenInfo nullptr");
         return;
     }
     auto agents = dmAgentContainer_.GetAgentsByType(DisplayManagerAgentType::SCREEN_EVENT_LISTENER);
     if (agents.empty()) {
+        WLOGFI("OnScreenConnect agents empty");
         return;
     }
-    WLOGFI("SCB: OnScreenConnect");
+    WLOGFI("OnScreenConnect");
     for (auto& agent : agents) {
         agent->OnScreenConnect(screenInfo);
     }
@@ -2639,9 +2995,10 @@ void ScreenSessionManager::OnScreenDisconnect(ScreenId screenId)
 {
     auto agents = dmAgentContainer_.GetAgentsByType(DisplayManagerAgentType::SCREEN_EVENT_LISTENER);
     if (agents.empty()) {
+        WLOGFI("OnScreenDisconnect agents empty");
         return;
     }
-    WLOGFI("SCB: OnScreenDisconnect");
+    WLOGFI("OnScreenDisconnect");
     for (auto& agent : agents) {
         agent->OnScreenDisconnect(screenId);
     }
@@ -2650,13 +3007,15 @@ void ScreenSessionManager::OnScreenDisconnect(ScreenId screenId)
 void ScreenSessionManager::OnScreenshot(sptr<ScreenshotInfo> info)
 {
     if (info == nullptr) {
+        WLOGFE("OnScreenshot info is null");
         return;
     }
     auto agents = dmAgentContainer_.GetAgentsByType(DisplayManagerAgentType::SCREENSHOT_EVENT_LISTENER);
     if (agents.empty()) {
+        WLOGFD("agents empty");
         return;
     }
-    WLOGFI("SCB: onScreenshot");
+    WLOGFI("onScreenshot");
     for (auto& agent : agents) {
         agent->OnScreenshot(info);
     }
@@ -2670,7 +3029,7 @@ sptr<CutoutInfo> ScreenSessionManager::GetCutoutInfo(DisplayId displayId)
 DMError ScreenSessionManager::HasImmersiveWindow(bool& immersive)
 {
     if (!clientProxy_) {
-        WLOGFE("clientProxy_ is null");
+        WLOGFI("clientProxy_ is null");
         return DMError::DM_ERROR_NULLPTR;
     }
     clientProxy_->OnImmersiveStateChanged(immersive);
@@ -2792,7 +3151,7 @@ ScreenProperty ScreenSessionManager::GetPhyScreenProperty(ScreenId screenId)
     ScreenProperty property;
     auto iter = phyScreenPropMap_.find(screenId);
     if (iter == phyScreenPropMap_.end()) {
-        WLOGFD("Error found physic screen config with id: %{public}" PRIu64, screenId);
+        WLOGFI("Error found physic screen config with id: %{public}" PRIu64, screenId);
         return property;
     }
     return iter->second;
@@ -2800,8 +3159,11 @@ ScreenProperty ScreenSessionManager::GetPhyScreenProperty(ScreenId screenId)
 
 void ScreenSessionManager::SetFoldDisplayMode(const FoldDisplayMode displayMode)
 {
+    if (!g_foldScreenFlag) {
+        return;
+    }
     if (foldScreenController_ == nullptr) {
-        WLOGFW("SetFoldDisplayMode foldScreenController_ is null");
+        WLOGFI("SetFoldDisplayMode foldScreenController_ is null");
         return;
     }
     if (!SessionPermission::IsSystemCalling()) {
@@ -2809,12 +3171,16 @@ void ScreenSessionManager::SetFoldDisplayMode(const FoldDisplayMode displayMode)
         return;
     }
     foldScreenController_->SetDisplayMode(displayMode);
+    NotifyClientProxyUpdateFoldDisplayMode(displayMode);
 }
 
 void ScreenSessionManager::SetFoldStatusLocked(bool locked)
 {
+    if (!g_foldScreenFlag) {
+        return;
+    }
     if (foldScreenController_ == nullptr) {
-        WLOGFW("SetFoldStatusLocked foldScreenController_ is null");
+        WLOGFI("SetFoldStatusLocked foldScreenController_ is null");
         return;
     }
     if (!SessionPermission::IsSystemCalling()) {
@@ -2826,8 +3192,11 @@ void ScreenSessionManager::SetFoldStatusLocked(bool locked)
 
 FoldDisplayMode ScreenSessionManager::GetFoldDisplayMode()
 {
+    if (!g_foldScreenFlag) {
+        return FoldDisplayMode::UNKNOWN;
+    }
     if (foldScreenController_ == nullptr) {
-        WLOGFW("GetFoldDisplayMode foldScreenController_ is null");
+        WLOGFD("GetFoldDisplayMode foldScreenController_ is null");
         return FoldDisplayMode::UNKNOWN;
     }
     return foldScreenController_->GetDisplayMode();
@@ -2835,8 +3204,11 @@ FoldDisplayMode ScreenSessionManager::GetFoldDisplayMode()
 
 bool ScreenSessionManager::IsFoldable()
 {
+    if (!g_foldScreenFlag) {
+        return false;
+    }
     if (foldScreenController_ == nullptr) {
-        WLOGFD("foldScreenController_ is null");
+        WLOGFI("foldScreenController_ is null");
         return false;
     }
     return foldScreenController_->IsFoldable();
@@ -2849,8 +3221,11 @@ bool ScreenSessionManager::IsMultiScreenCollaboration()
 
 FoldStatus ScreenSessionManager::GetFoldStatus()
 {
+    if (!g_foldScreenFlag) {
+        return FoldStatus::UNKNOWN;
+    }
     if (foldScreenController_ == nullptr) {
-        WLOGFW("foldScreenController_ is null");
+        WLOGFI("foldScreenController_ is null");
         return FoldStatus::UNKNOWN;
     }
     return foldScreenController_->GetFoldStatus();
@@ -2858,8 +3233,11 @@ FoldStatus ScreenSessionManager::GetFoldStatus()
 
 sptr<FoldCreaseRegion> ScreenSessionManager::GetCurrentFoldCreaseRegion()
 {
+    if (!g_foldScreenFlag) {
+        return nullptr;
+    }
     if (foldScreenController_ == nullptr) {
-        WLOGFW("foldScreenController_ is null");
+        WLOGFI("foldScreenController_ is null");
         return nullptr;
     }
     return foldScreenController_->GetCurrentFoldCreaseRegion();
@@ -2875,9 +3253,10 @@ void ScreenSessionManager::NotifyFoldStatusChanged(FoldStatus foldStatus)
     WLOGI("NotifyFoldStatusChanged foldStatus:%{public}d", foldStatus);
     auto agents = dmAgentContainer_.GetAgentsByType(DisplayManagerAgentType::FOLD_STATUS_CHANGED_LISTENER);
     if (agents.empty()) {
+        WLOGI("NotifyFoldStatusChanged agents is empty");
         return;
     }
-    for (auto& agent: agents) {
+    for (auto& agent : agents) {
         agent->NotifyFoldStatusChanged(foldStatus);
     }
 }
@@ -2886,9 +3265,10 @@ void ScreenSessionManager::NotifyDisplayChangeInfoChanged(const sptr<DisplayChan
 {
     auto agents = dmAgentContainer_.GetAgentsByType(DisplayManagerAgentType::DISPLAY_UPDATE_LISTENER);
     if (agents.empty()) {
+        WLOGI("NotifyDisplayChangeInfoChanged agents is empty");
         return;
     }
-    for (auto& agent: agents) {
+    for (auto& agent : agents) {
         agent->NotifyDisplayChangeInfoChanged(info);
     }
 }
@@ -2896,11 +3276,13 @@ void ScreenSessionManager::NotifyDisplayChangeInfoChanged(const sptr<DisplayChan
 void ScreenSessionManager::NotifyDisplayModeChanged(FoldDisplayMode displayMode)
 {
     WLOGI("NotifyDisplayModeChanged displayMode:%{public}d", displayMode);
+    NotifyClientProxyUpdateFoldDisplayMode(displayMode);
     auto agents = dmAgentContainer_.GetAgentsByType(DisplayManagerAgentType::DISPLAY_MODE_CHANGED_LISTENER);
     if (agents.empty()) {
+        WLOGI("NotifyDisplayModeChanged agents is empty");
         return;
     }
-    for (auto& agent: agents) {
+    for (auto& agent : agents) {
         agent->NotifyDisplayModeChanged(displayMode);
     }
 }
@@ -2908,8 +3290,9 @@ void ScreenSessionManager::NotifyDisplayModeChanged(FoldDisplayMode displayMode)
 void ScreenSessionManager::SetDisplayNodeScreenId(ScreenId screenId, ScreenId displayNodeScreenId)
 {
     WLOGFI("screenId: %{public}" PRIu64 " displayNodeScreenId: %{public}" PRIu64, screenId, displayNodeScreenId);
+    HITRACE_METER_FMT(HITRACE_TAG_WINDOW_MANAGER, "ssm:SetDisplayNodeScreenId");
     if (!clientProxy_) {
-        WLOGFD("clientProxy_ is null");
+        WLOGFI("SetDisplayNodeScreenId clientProxy_ is null");
         return;
     }
     clientProxy_->SetDisplayNodeScreenId(screenId, displayNodeScreenId);
@@ -2920,7 +3303,7 @@ void ScreenSessionManager::OnPropertyChange(const ScreenProperty& newProperty, S
 {
     WLOGFI("screenId: %{public}" PRIu64 " reason: %{public}d", screenId, static_cast<int>(reason));
     if (!clientProxy_) {
-        WLOGFD("clientProxy_ is null");
+        WLOGFI("OnPropertyChange clientProxy_ is null");
         return;
     }
     clientProxy_->OnPropertyChanged(screenId, newProperty, reason);
@@ -2932,7 +3315,7 @@ void ScreenSessionManager::OnPowerStatusChange(DisplayPowerEvent event, EventSta
     WLOGFI("event: %{public}d, status: %{public}d, reason: %{public}d", static_cast<int>(event),
         static_cast<int>(status), static_cast<int>(reason));
     if (!clientProxy_) {
-        WLOGFD("clientProxy_ is null");
+        WLOGFI("OnPowerStatusChange clientProxy_ is null");
         return;
     }
     clientProxy_->OnPowerStatusChanged(event, status, reason);
@@ -2942,7 +3325,7 @@ void ScreenSessionManager::OnSensorRotationChange(float sensorRotation, ScreenId
 {
     WLOGFI("screenId: %{public}" PRIu64 " sensorRotation: %{public}f", screenId, sensorRotation);
     if (!clientProxy_) {
-        WLOGFD("clientProxy_ is null");
+        WLOGFI("OnSensorRotationChange clientProxy_ is null");
         return;
     }
     clientProxy_->OnSensorRotationChanged(screenId, sensorRotation);
@@ -2952,7 +3335,7 @@ void ScreenSessionManager::OnScreenOrientationChange(float screenOrientation, Sc
 {
     WLOGFI("screenId: %{public}" PRIu64 " screenOrientation: %{public}f", screenId, screenOrientation);
     if (!clientProxy_) {
-        WLOGFD("clientProxy_ is null");
+        WLOGFI("OnScreenOrientationChange clientProxy_ is null");
         return;
     }
     clientProxy_->OnScreenOrientationChanged(screenId, screenOrientation);
@@ -2962,33 +3345,67 @@ void ScreenSessionManager::OnScreenRotationLockedChange(bool isLocked, ScreenId 
 {
     WLOGFI("screenId: %{public}" PRIu64 " isLocked: %{public}d", screenId, isLocked);
     if (!clientProxy_) {
-        WLOGFD("clientProxy_ is null");
+        WLOGFI("OnScreenRotationLockedChange clientProxy_ is null");
         return;
     }
     clientProxy_->OnScreenRotationLockedChanged(screenId, isLocked);
 }
 
+void ScreenSessionManager::NotifyClientProxyUpdateFoldDisplayMode(FoldDisplayMode displayMode)
+{
+    if (clientProxy_) {
+        WLOGFI("NotifyClientProxyUpdateFoldDisplayMode displayMode = %{public}d", static_cast<int>(displayMode));
+        clientProxy_->OnUpdateFoldDisplayMode(displayMode);
+    }
+}
+
 void ScreenSessionManager::SetClient(const sptr<IScreenSessionManagerClient>& client)
 {
     if (!client) {
-        WLOGFE("client is null");
+        WLOGFI("SetClient client is null");
         return;
     }
+    auto userId = GetUserIdByCallingUid();
+    WLOGFI("SetClient userId= %{public}d", userId);
+    MockSessionManagerService::GetInstance().NotifyWMSConnected(userId, 0);
     clientProxy_ = client;
+    NotifyClientProxyUpdateFoldDisplayMode(GetFoldDisplayMode());
     std::lock_guard<std::recursive_mutex> lock(screenSessionMapMutex_);
     for (const auto& iter : screenSessionMap_) {
         if (!iter.second) {
             continue;
         }
-        auto localScreenBounds = iter.second->GetScreenProperty().GetBounds();
-        auto remoteScreenMode = rsInterface_.GetScreenActiveMode(iter.first);
-        bool isModeChanged = (localScreenBounds.rect_.width_ < localScreenBounds.rect_.height_) !=
-                             (remoteScreenMode.GetScreenWidth() < remoteScreenMode.GetScreenHeight());
-        if (isModeChanged) {
-            WLOGFI("[WMSRecover] screen(id:%{public}" PRIu64 ") current mode is not default mode, reset it", iter.first);
+        // In the rotating state, after scb restarts, the screen information needs to be reset.
+        float phyWidth = 0.0f;
+        float phyHeight = 0.0f;
+        bool isReset = true;
+        if (foldScreenController_ != nullptr) {
+            FoldDisplayMode displayMode = GetFoldDisplayMode();
+            WLOGFI("fold screen with screenId = %{public}u", displayMode);
+            if (displayMode == FoldDisplayMode::MAIN) {
+                auto phyBounds = GetPhyScreenProperty(SCREEN_ID_MAIN).GetPhyBounds();
+                phyWidth = phyBounds.rect_.width_;
+                phyHeight = phyBounds.rect_.height_;
+            } else if (displayMode == FoldDisplayMode::FULL) {
+                auto phyBounds = GetPhyScreenProperty(SCREEN_ID_FULL).GetPhyBounds();
+                phyWidth = phyBounds.rect_.height_;
+                phyHeight = phyBounds.rect_.width_;
+            } else {
+                isReset = false;
+            }
+        } else {
+            auto remoteScreenMode = rsInterface_.GetScreenActiveMode(iter.first);
+            phyWidth = remoteScreenMode.GetScreenWidth();
+            phyHeight = remoteScreenMode.GetScreenHeight();
+        }
+        auto localRotation = iter.second->GetRotation();
+        WLOGFI("phyWidth = :%{public}f, phyHeight = :%{public}f, localRotation = :%{public}u",
+            phyWidth, phyHeight, localRotation);
+        bool isModeChanged = localRotation != Rotation::ROTATION_0;
+        if (isModeChanged && isReset) {
+            WLOGFI("[WMSRecover]screen(id:%{public}" PRIu64 ") current is not default mode, reset it", iter.first);
             SetRotation(iter.first, Rotation::ROTATION_0, false);
-            iter.second->SetDisplayBoundary(
-                RectF(0, 0, remoteScreenMode.GetScreenWidth(), remoteScreenMode.GetScreenHeight()), 0);
+            iter.second->SetDisplayBoundary(RectF(0, 0, phyWidth, phyHeight), 0);
         }
         clientProxy_->OnScreenConnectionChanged(iter.first, ScreenEvent::CONNECTED,
             iter.second->GetRSScreenId(), iter.second->GetName());
@@ -2999,7 +3416,7 @@ ScreenProperty ScreenSessionManager::GetScreenProperty(ScreenId screenId)
 {
     auto screenSession = GetScreenSession(screenId);
     if (!screenSession) {
-        WLOGFE("screenSession is null");
+        WLOGFI("GetScreenProperty screenSession is null");
         return {};
     }
     return screenSession->GetScreenProperty();
@@ -3009,7 +3426,7 @@ std::shared_ptr<RSDisplayNode> ScreenSessionManager::GetDisplayNode(ScreenId scr
 {
     auto screenSession = GetScreenSession(screenId);
     if (!screenSession) {
-        WLOGFE("screenSession is null");
+        WLOGFE("GetDisplayNode screenSession is null");
         return nullptr;
     }
     return screenSession->GetDisplayNode();
@@ -3031,7 +3448,13 @@ void ScreenSessionManager::ShowHelpInfo(std::string& dumpInfo)
         .append(" -l                             ")
         .append("|lock the screen display status\n")
         .append(" -u                             ")
-        .append("|unlock the screen display status\n");
+        .append("|unlock the screen display status\n")
+        .append(" -z                             ")
+        .append("|switch to fold half status\n")
+        .append(" -y                             ")
+        .append("|switch to expand status\n")
+        .append(" -p                             ")
+        .append("|switch to fold status\n");
 }
 
 void ScreenSessionManager::ShowIllegalArgsInfo(std::string& dumpInfo)
@@ -3094,12 +3517,13 @@ static std::string Str16ToStr8(const std::u16string& str)
 int ScreenSessionManager::Dump(int fd, const std::vector<std::u16string>& args)
 {
     WLOGFI("Dump begin");
-    if (fd < 0) {
+    sptr<ScreenSessionDumper> dumper = new ScreenSessionDumper(fd, args);
+    if (dumper == nullptr) {
+        WLOGFE("dumper is nullptr");
         return -1;
     }
-    (void) signal(SIGPIPE, SIG_IGN); // ignore SIGPIPE crash
-    UniqueFd ufd = UniqueFd(fd); // auto close
-    fd = ufd.Get();
+    dumper->ExcuteDumpCmd();
+
     std::vector<std::string> params;
     for (auto& arg : args) {
         params.emplace_back(Str16ToStr8(arg));
@@ -3120,16 +3544,15 @@ int ScreenSessionManager::Dump(int fd, const std::vector<std::u16string>& args)
         if (errCode != 0) {
             ShowIllegalArgsInfo(dumpInfo);
         }
+    } else if (params.size() == 1 && (params[0] == STATUS_FOLD_HALF || params[0] == STATUS_EXPAND
+                || params[0] == STATUS_FOLD)) {
+        int errCode = NotifyFoldStatusChanged(params[0]);
+        ShowFoldStatusChangedInfo(errCode, dumpInfo);
     } else {
         int errCode = DumpScreenInfo(params, dumpInfo);
         if (errCode != 0) {
             ShowIllegalArgsInfo(dumpInfo);
         }
-    }
-    int ret = dprintf(fd, "%s\n", dumpInfo.c_str());
-    if (ret < 0) {
-        WLOGFE("dprintf error");
-        return -1; // WMError::WM_ERROR_INVALID_OPERATION;
     }
     WLOGI("dump end");
     return 0;
@@ -3171,14 +3594,55 @@ int ScreenSessionManager::SetFoldStatusLocked(const std::string& lockParam)
     return 0;
 }
 
+int ScreenSessionManager::NotifyFoldStatusChanged(const std::string& statusParam)
+{
+    WLOGI("NotifyFoldStatusChanged is dump log");
+    if (statusParam.empty()) {
+        return -1;
+    }
+    FoldStatus foldStatus = FoldStatus::UNKNOWN;
+    FoldDisplayMode displayMode = FoldDisplayMode::UNKNOWN;
+    if (statusParam == STATUS_FOLD_HALF) {
+        foldStatus = FoldStatus::HALF_FOLD;
+        displayMode = FoldDisplayMode::FULL;
+    } else if (statusParam == STATUS_EXPAND) {
+        foldStatus = FoldStatus::EXPAND;
+        displayMode = FoldDisplayMode::FULL;
+    } else if (statusParam == STATUS_FOLD) {
+        foldStatus = FoldStatus::FOLDED;
+        displayMode = FoldDisplayMode::MAIN;
+    } else {
+        WLOGFW("NotifyFoldStatusChanged status not support");
+        return -1;
+    }
+    SetFoldDisplayMode(displayMode);
+    if (foldScreenController_ != nullptr) {
+        foldScreenController_->SetFoldStatus(foldStatus);
+    }
+    NotifyFoldStatusChanged(foldStatus);
+    return 0;
+}
+
+void ScreenSessionManager::ShowFoldStatusChangedInfo(int errCode, std::string& dumpInfo)
+{
+    if (errCode != 0) {
+        ShowIllegalArgsInfo(dumpInfo);
+    } else {
+        std::ostringstream oss;
+        oss << "currentFoldStatus is:" << static_cast<uint32_t>(GetFoldStatus()) << std::endl;
+        dumpInfo.append(oss.str());
+    }
+}
+
 void ScreenSessionManager::NotifyAvailableAreaChanged(DMRect area)
 {
     WLOGI("NotifyAvailableAreaChanged call");
     auto agents = dmAgentContainer_.GetAgentsByType(DisplayManagerAgentType::AVAILABLE_AREA_CHANGED_LISTENER);
     if (agents.empty()) {
+        WLOGI("NotifyAvailableAreaChanged agents is empty");
         return;
     }
-    for (auto& agent: agents) {
+    for (auto& agent : agents) {
         agent->NotifyAvailableAreaChanged(area);
     }
 }
@@ -3212,4 +3676,31 @@ void ScreenSessionManager::UpdateAvailableArea(ScreenId screenId, DMRect area)
     NotifyAvailableAreaChanged(area);
 }
 
+void ScreenSessionManager::NotifyFoldToExpandCompletion(bool foldToExpand)
+{
+    WLOGFI("NotifyFoldToExpandCompletion ENTER");
+    SetDisplayNodeScreenId(SCREEN_ID_FULL, foldToExpand ? SCREEN_ID_FULL : SCREEN_ID_MAIN);
+    sptr<ScreenSession> screenSession = GetDefaultScreenSession();
+    if (screenSession == nullptr) {
+        WLOGFE("fail to get default screenSession");
+        return;
+    }
+    screenSession->UpdateRotationAfterBoot(foldToExpand);
+}
+
+void ScreenSessionManager::CheckAndSendHiSysEvent(const std::string& eventName, const std::string& bundleName) const
+{
+    HITRACE_METER_FMT(HITRACE_TAG_WINDOW_MANAGER, "ssm:CheckAndSendHiSysEvent");
+    if (Permission::CheckIsCallingBundleName(bundleName) == false) {
+        WLOGD("BundleName not in whitelist!");
+        return;
+    }
+    int32_t eventRet = HiSysEventWrite(
+        OHOS::HiviewDFX::HiSysEvent::Domain::WINDOW_MANAGER,
+        eventName, // CREATE_VIRTUAL_SCREEN, GET_DISPLAY_SNAPSHOT
+        OHOS::HiviewDFX::HiSysEvent::EventType::STATISTIC,
+        "PID", getpid(),
+        "UID", getuid());
+    WLOGI("%{public}s: Write HiSysEvent ret:%{public}d", eventName.c_str(), eventRet);
+}
 } // namespace OHOS::Rosen

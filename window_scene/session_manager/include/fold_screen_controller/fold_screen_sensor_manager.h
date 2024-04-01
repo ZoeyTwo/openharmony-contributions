@@ -16,15 +16,16 @@
 #ifndef OHOS_ROSEN_FOLD_SCREEN_SENSOR_MANAGER_H
 #define OHOS_ROSEN_FOLD_SCREEN_SENSOR_MANAGER_H
 
+#ifdef SENSOR_ENABLE
 #include <functional>
 #include <mutex>
 #include <climits>
 
 #include "fold_screen_controller.h"
 #include "refbase.h"
+#include "wm_single_instance.h"
 #include "sensor_agent.h"
 #include "sensor_agent_type.h"
-#include "wm_single_instance.h"
 
 namespace OHOS {
 namespace Rosen {
@@ -33,6 +34,8 @@ class FoldScreenSensorManager : public RefBase {
     WM_DECLARE_SINGLE_INSTANCE_BASE(FoldScreenSensorManager);
 
 public:
+    void RegisterPostureCallback();
+
     void UnRegisterPostureCallback();
 
     void UnRegisterHallCallback();
@@ -42,6 +45,9 @@ public:
     void HandlePostureData(const SensorEvent * const event);
 
     void HandleHallData(const SensorEvent * const event);
+
+    bool allowPosture = true;
+
 private:
     sptr<FoldScreenPolicy> foldScreenPolicy_;
 
@@ -54,8 +60,6 @@ private:
     SensorUser hallUser;
 
     int allowUseSensorForAlta = 0;
-
-    void RegisterPostureCallback();
 
     void RegisterHallCallback();
 
@@ -82,4 +86,5 @@ private:
 };
 } // namespace Rosen
 } // namespace OHOS
+#endif
 #endif
