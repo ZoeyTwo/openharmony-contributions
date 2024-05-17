@@ -17,22 +17,39 @@
 
 #include <refbase.h>
 
+#include "common/include/task_scheduler.h"
 #include "fold_screen_controller/fold_screen_policy.h"
 #include "fold_screen_info.h"
+#include "session/screen/include/screen_session.h"
 
 namespace OHOS::Rosen {
 class DualDisplayDevicePolicy : public FoldScreenPolicy {
 public:
-    DualDisplayDevicePolicy();
+    DualDisplayDevicePolicy(std::recursive_mutex& displayInfoMutex,
+        std::shared_ptr<TaskScheduler> screenPowerTaskScheduler);
     ~DualDisplayDevicePolicy() = default;
     void ChangeScreenDisplayMode(FoldDisplayMode displayMode) override;
     void SendSensorResult(FoldStatus foldStatus) override;
-    FoldDisplayMode GetScreenDisplayMode() override;
-    FoldStatus GetFoldStatus() override;
     sptr<FoldCreaseRegion> GetCurrentFoldCreaseRegion() override;
-
+    void LockDisplayStatus(bool locked) override;
+    void SetOnBootAnimation(bool onBootAnimation) override;
+    void UpdateForPhyScreenPropertyChange() override;
 private:
+    void ChangeScreenDisplayModeToMain(sptr<ScreenSession> screenSession);
+    void ChangeScreenDisplayModeToFull(sptr<ScreenSession> screenSession);
+    void ChangeScreenDisplayModeToMainOnBootAnimation(sptr<ScreenSession> screenSession);
+    void ChangeScreenDisplayModeToFullOnBootAnimation(sptr<ScreenSession> screenSession);
+    void ChangeScreenDisplayModePower(bool isStartUp, ScreenPowerStatus screenPowerStatus);
+    void RecoverWhenBootAnimationExit();
+    void TriggerScreenDisplayModeUpdate(FoldDisplayMode displayMode);
+    FoldDisplayMode GetModeMatchStatus();
+    void ReportFoldDisplayModeChange(FoldDisplayMode displayMode);
     void ReportFoldStatusChangeBegin(int32_t offScreen, int32_t onScreen);
+    void SendPropertyChangeResult(sptr<ScreenSession> screenSession, ScreenId screenId,
+        ScreenPropertyChangeReason reason);
+    std::recursive_mutex& displayInfoMutex_;
+    std::shared_ptr<TaskScheduler> screenPowerTaskScheduler_;
+    bool isStartUp_ = true;
 };
 } // namespace OHOS::Rosen
 #endif //OHOS_ROSEN_WINDOW_SCENE_DUAL_DISPLAY_DEVICE_POLICY_H
