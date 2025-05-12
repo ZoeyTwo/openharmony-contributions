@@ -1,0 +1,46 @@
+From 0de11cea724a28d9cdb57c5e4766c985835d4b42 Mon Sep 17 00:00:00 2001
+From: t30053014 <1180300204@alu.hit.edu.cn>
+Date: Mon, 12 May 2025 22:11:26 +0800
+Subject: [PATCH] add pip ani xts
+
+Signed-off-by: t30053014 <1180300204@alu.hit.edu.cn>
+---
+ .../entry/src/main/src/test/Ability.test.ets      | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/window/window_manager/test_window_manager/entry/src/main/src/test/Ability.test.ets b/window/window_manager/test_window_manager/entry/src/main/src/test/Ability.test.ets
+index 8e6d404..91158a8 100644
+--- a/window/window_manager/test_window_manager/entry/src/main/src/test/Ability.test.ets
++++ b/window/window_manager/test_window_manager/entry/src/main/src/test/Ability.test.ets
+@@ -14,6 +14,7 @@ import { AppStorage } from '@ohos.arkui.stateManagement';
+ import display from '@ohos.display'
+ import type { AsyncCallback, Callback } from '@ohos.base'
+ import UIExtensionContentSession from '@ohos.app.ability.UIExtensionContentSession';
++import PiPWindow from '@ohos.PiPWindow';
+ 
+ let domain: number = 0x0000; //日志标识,0x0000作为测试框架的业务标识
+ let tag: string = 'testTag'; //日志标识字符串,作为tag标识当前runner类下的测试行为
+@@ -1506,6 +1507,20 @@ export default function abilityTest() {
+             }
+             done();
+         });
++
++        it("isPiPEnabledTest", TestType.FUNCTION | Size.MEDIUMTEST | Level.LEVEL1, async (done: () => void): Promise<void> => {
++            try {
++                let pipEnabled = PiPWindow.isPiPEnabled();
++                hilog.info(0x0000, '[ANI]', `finaltest [ANI] isPiPEnabled success: ${pipEnabled}`);
++                expect(true).assertTrue();
++                done();
++            } catch (exception : Error) {
++                hilog.error(0x0000, '[ANI]', `finaltest [ANI] isPiPEnabled fail: ${JSON.stringify(exception)}`);
++                expect(false).assertTrue();
++                done();
++            }
++            done();
++        });
+     })
+     hilog.info(domain, tag, '%{public}s', 'abilityTest end');
+ 
+-- 
+Gitee
+
