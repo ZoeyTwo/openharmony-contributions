@@ -18,11 +18,15 @@
  * @kit ArkUI
  */
 
-import type BaseContext from './application/BaseContext';
 import type { Callback } from './@ohos.base';
+import type BaseContext from './application/BaseContext';
 import { NodeController } from './arkui/NodeController';
+/*** if arkts 1.1 */
 import { typeNode } from './arkui/FrameNode';
+/*** endif */
+/*** if arkts 1.2 */
 import { XComponentController } from './arkui/component/xcomponent';
+/*** endif */
 
 /**
  * Picture In Picture Window Manager
@@ -37,7 +41,8 @@ import { XComponentController } from './arkui/component/xcomponent';
  * @namespace PiPWindow
  * @syscap SystemCapability.Window.SessionManager
  * @atomicservice
- * @since 12
+ * @since arkts {'1.1':'12', '1.2':'20'}
+ * @arkts 1.1&1.2
  */
 declare namespace PiPWindow {
   /**
@@ -53,9 +58,10 @@ declare namespace PiPWindow {
    * @returns { boolean } true if PictureInPicture enabled, otherwise false
    * @syscap SystemCapability.Window.SessionManager
    * @atomicservice
-   * @since 12
+   * @since arkts {'1.1':'12', '1.2':'20'}
+   * @arkts 1.1&1.2
    */
-  function isPiPEnabled(): boolean;
+  export function isPiPEnabled(): boolean;
 
   /**
    * Create picture-in-picture controller
@@ -67,8 +73,7 @@ declare namespace PiPWindow {
    * @throws { BusinessError } 401 - Params error. Possible causes: 1. Mandatory parameters are left unspecified.
    *                                                                2. Incorrect parameter types.
    *                                                                3. Parameter verification failed
-   * @throws { BusinessError } 801 - Capability not supported. 
-   * Failed to call the API due to limited device capabilities.
+   * @throws { BusinessError } 801 - Capability not supported. Failed to call the API due to limited device capabilities.
    * @syscap SystemCapability.Window.SessionManager
    * @since 11
    */
@@ -82,13 +87,13 @@ declare namespace PiPWindow {
    * @throws { BusinessError } 401 - Params error. Possible causes: 1. Mandatory parameters are left unspecified.
    *                                                                2. Incorrect parameter types.
    *                                                                3. Parameter verification failed
-   * @throws { BusinessError } 801 - Capability not supported.
-   * Failed to call the API due to limited device capabilities.
+   * @throws { BusinessError } 801 - Capability not supported. Failed to call the API due to limited device capabilities.
    * @syscap SystemCapability.Window.SessionManager
    * @atomicservice
-   * @since 12
+   * @since arkts {'1.1':'12', '1.2':'20'}
+   * @arkts 1.1&1.2
    */
-  function create(config: PiPConfiguration): Promise<PiPController>;
+  export function create(config: PiPConfiguration): Promise<PiPController>;
 
   /**
    * Create picture-in-picture controller
@@ -102,13 +107,13 @@ declare namespace PiPWindow {
    * @throws { BusinessError } 401 - Params error. Possible causes: 1. Mandatory parameters are left unspecified.
    *                                                                2. Incorrect parameter types.
    *                                                                3. Parameter verification failed.
-   * @throws { BusinessError } 801 - Capability not supported.
-   * Failed to call the API due to limited device capabilities.
+   * @throws { BusinessError } 801 - Capability not supported. Failed to call the API due to limited device capabilities.
    * @syscap SystemCapability.Window.SessionManager
    * @atomicservice
    * @since 12
+   * @arkts 1.1
    */
-  function create(config: PiPConfiguration, contentNode: typeNode.XComponent): Promise<PiPController>;
+  export function create(config: PiPConfiguration, contentNode: typeNode.XComponent): Promise<PiPController>;
 
   /**
    * PiPConfiguration
@@ -123,9 +128,10 @@ declare namespace PiPWindow {
    * @interface PiPConfiguration
    * @syscap SystemCapability.Window.SessionManager
    * @atomicservice
-   * @since 12
+   * @since arkts {'1.1':'12', '1.2':'20'}
+   * @arkts 1.1&1.2
    */
-  interface PiPConfiguration {
+  export interface PiPConfiguration {
     /**
      * Indicates window context.
      *
@@ -139,7 +145,8 @@ declare namespace PiPWindow {
      * @type { BaseContext }
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     context: BaseContext;
 
@@ -156,7 +163,8 @@ declare namespace PiPWindow {
      * @type { XComponentController }
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     componentController: XComponentController;
 
@@ -173,7 +181,8 @@ declare namespace PiPWindow {
      * @type { ?string }
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     navigationId?: string;
 
@@ -190,7 +199,8 @@ declare namespace PiPWindow {
      * @type { ?PiPTemplateType }
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     templateType?: PiPTemplateType;
 
@@ -207,7 +217,8 @@ declare namespace PiPWindow {
      * @type { ?number }
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     contentWidth?: number;
 
@@ -224,18 +235,19 @@ declare namespace PiPWindow {
      * @type { ?number }
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     contentHeight?: number;
 
     /**
-     * Describes the custom controls to be displayed in PiP window control panel.
-     * If the parameter is empty, only mandatory controls are displayed.
+     * Describes the custom controls to be displayed in PiP window control panel. If the parameter is empty, only mandatory controls are displayed.
      *
      * @type { ?Array<PiPControlGroup> }
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     controlGroups?: Array<PiPControlGroup>;
 
@@ -245,9 +257,87 @@ declare namespace PiPWindow {
      * @type { ?NodeController }
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     customUIController?: NodeController;
+  }
+
+  /**
+   * The picture-in-picture window size
+   *
+   * @interface PiPWindowSize
+   * @syscap SystemCapability.Window.SessionManager
+   * @atomicservice
+   * @since arkts {'1.1':'15', '1.2':'20'}
+   * @arkts 1.1&1.2
+   */
+  export interface PiPWindowSize {
+    /**
+     * The width of the picture-in-picture window.
+     *
+     * @type { number }
+     * @syscap SystemCapability.Window.SessionManager
+     * @atomicservice
+     * @since arkts {'1.1':'15', '1.2':'20'}
+     * @arkts 1.1&1.2
+     */
+    width: number;
+
+    /**
+     * The height of the picture-in-picture window.
+     *
+     * @type { number }
+     * @syscap SystemCapability.Window.SessionManager
+     * @atomicservice
+     * @since arkts {'1.1':'15', '1.2':'20'}
+     * @arkts 1.1&1.2
+     */
+    height: number;
+
+    /**
+     * The scale of the picture-in-picture window.
+     *
+     * @type { number }
+     * @syscap SystemCapability.Window.SessionManager
+     * @atomicservice
+     * @since arkts {'1.1':'15', '1.2':'20'}
+     * @arkts 1.1&1.2
+     */
+    scale: number;
+  }
+
+  /**
+   * The info of picture-in-picture window
+   *
+   * @interface PiPWindowInfo
+   * @syscap SystemCapability.Window.SessionManager
+   * @atomicservice
+   * @since arkts {'1.1':'15', '1.2':'20'}
+   * @arkts 1.1&1.2
+   */
+  export interface PiPWindowInfo {
+    /**
+     * Indicates target window id.
+     *
+     * @type { number }
+     * @syscap SystemCapability.Window.SessionManager
+     * @atomicservice
+     * @since arkts {'1.1':'15', '1.2':'20'}
+     * @arkts 1.1&1.2
+     */
+    windowId: number;
+
+    /**
+     * The picture-in-picture window size.
+     *
+     * @type { PiPWindowSize }
+     * @syscap SystemCapability.Window.SessionManager
+     * @atomicservice
+     * @since arkts {'1.1':'15', '1.2':'20'}
+     * @arkts 1.1&1.2
+     */
+    size: PiPWindowSize;
   }
 
   /**
@@ -263,9 +353,10 @@ declare namespace PiPWindow {
    * @enum { number }.
    * @syscap SystemCapability.Window.SessionManager
    * @atomicservice
-   * @since 12
+   * @since arkts {'1.1':'12', '1.2':'20'}
+   * @arkts 1.1&1.2
    */
-  enum PiPTemplateType {
+  export enum PiPTemplateType {
     /**
      * Indicates the content to show in picture-in-picture window is video play
      * @syscap SystemCapability.Window.SessionManager
@@ -275,7 +366,8 @@ declare namespace PiPWindow {
      * Indicates the content to show in picture-in-picture window is video play
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     VIDEO_PLAY,
 
@@ -288,7 +380,8 @@ declare namespace PiPWindow {
      * Indicates the content to show in picture-in-picture window is video call
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     VIDEO_CALL,
 
@@ -301,7 +394,8 @@ declare namespace PiPWindow {
      * Indicates the content to show in picture-in-picture window is video meeting
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     VIDEO_MEETING,
 
@@ -314,7 +408,8 @@ declare namespace PiPWindow {
      * Indicates the content to show in picture-in-picture window is video live
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     VIDEO_LIVE,
   }
@@ -332,9 +427,10 @@ declare namespace PiPWindow {
    * @enum { number }.
    * @syscap SystemCapability.Window.SessionManager
    * @atomicservice
-   * @since 12
+   * @since arkts {'1.1':'12', '1.2':'20'}
+   * @arkts 1.1&1.2
    */
-  enum PiPState {
+  export enum PiPState {
     /**
      * PiP window is about to start.
      *
@@ -346,7 +442,8 @@ declare namespace PiPWindow {
      *
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     ABOUT_TO_START = 1,
 
@@ -361,7 +458,8 @@ declare namespace PiPWindow {
      *
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     STARTED = 2,
 
@@ -376,7 +474,8 @@ declare namespace PiPWindow {
      *
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     ABOUT_TO_STOP = 3,
 
@@ -391,7 +490,8 @@ declare namespace PiPWindow {
      *
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     STOPPED = 4,
 
@@ -406,7 +506,8 @@ declare namespace PiPWindow {
      *
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     ABOUT_TO_RESTORE = 5,
 
@@ -421,7 +522,8 @@ declare namespace PiPWindow {
      *
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     ERROR = 6,
   }
@@ -432,10 +534,10 @@ declare namespace PiPWindow {
    * @typedef { VideoPlayControlGroup | VideoCallControlGroup | VideoMeetingControlGroup | VideoLiveControlGroup }
    * @syscap SystemCapability.Window.SessionManager
    * @atomicservice
-   * @since 12
+   * @since arkts {'1.1':'12', '1.2':'20'}
+   * @arkts 1.1&1.2
    */
-  type PiPControlGroup = VideoPlayControlGroup | VideoCallControlGroup | VideoMeetingControlGroup |
-    VideoLiveControlGroup;
+  export type PiPControlGroup = VideoPlayControlGroup | VideoCallControlGroup | VideoMeetingControlGroup | VideoLiveControlGroup;
 
   /**
    * Enum for video play PiP window custom controls.
@@ -443,15 +545,17 @@ declare namespace PiPWindow {
    * @enum { number }.
    * @syscap SystemCapability.Window.SessionManager
    * @atomicservice
-   * @since 12
+   * @since arkts {'1.1':'12', '1.2':'20'}
+   * @arkts 1.1&1.2
    */
-  enum VideoPlayControlGroup {
+  export enum VideoPlayControlGroup {
     /**
      * Previous/Next for video.
      *
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     VIDEO_PREVIOUS_NEXT = 101,
 
@@ -460,7 +564,8 @@ declare namespace PiPWindow {
      *
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     FAST_FORWARD_BACKWARD = 102,
   }
@@ -471,15 +576,17 @@ declare namespace PiPWindow {
    * @enum { number }.
    * @syscap SystemCapability.Window.SessionManager
    * @atomicservice
-   * @since 12
+   * @since arkts {'1.1':'12', '1.2':'20'}
+   * @arkts 1.1&1.2
    */
-  enum VideoCallControlGroup {
+  export enum VideoCallControlGroup {
     /**
      * Turn on/off the microphone.
      *
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     MICROPHONE_SWITCH = 201,
 
@@ -488,7 +595,8 @@ declare namespace PiPWindow {
      *
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     HANG_UP_BUTTON = 202,
 
@@ -497,7 +605,8 @@ declare namespace PiPWindow {
      *
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     CAMERA_SWITCH = 203,
 
@@ -506,7 +615,8 @@ declare namespace PiPWindow {
      *
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     MUTE_SWITCH = 204,
   }
@@ -517,15 +627,17 @@ declare namespace PiPWindow {
    * @enum { number }.
    * @syscap SystemCapability.Window.SessionManager
    * @atomicservice
-   * @since 12
+   * @since arkts {'1.1':'12', '1.2':'20'}
+   * @arkts 1.1&1.2
    */
-  enum VideoMeetingControlGroup {
+  export enum VideoMeetingControlGroup {
     /**
      * Hang up.
      *
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     HANG_UP_BUTTON = 301,
 
@@ -534,7 +646,8 @@ declare namespace PiPWindow {
      *
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     CAMERA_SWITCH = 302,
 
@@ -543,7 +656,8 @@ declare namespace PiPWindow {
      *
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     MUTE_SWITCH = 303,
 
@@ -552,7 +666,8 @@ declare namespace PiPWindow {
      *
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     MICROPHONE_SWITCH = 304,
   }
@@ -563,15 +678,17 @@ declare namespace PiPWindow {
    * @enum { number }.
    * @syscap SystemCapability.Window.SessionManager
    * @atomicservice
-   * @since 12
+   * @since arkts {'1.1':'12', '1.2':'20'}
+   * @arkts 1.1&1.2
    */
-  enum VideoLiveControlGroup {
+  export enum VideoLiveControlGroup {
     /**
      * Video play/pause control.
      *
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     VIDEO_PLAY_PAUSE = 401,
 
@@ -580,7 +697,8 @@ declare namespace PiPWindow {
      *
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     MUTE_SWITCH = 402,
   }
@@ -591,15 +709,17 @@ declare namespace PiPWindow {
    * @enum { number }.
    * @syscap SystemCapability.Window.SessionManager
    * @atomicservice
-   * @since 12
+   * @since arkts {'1.1':'12', '1.2':'20'}
+   * @arkts 1.1&1.2
    */
-  enum PiPControlStatus {
+  export enum PiPControlStatus {
     /**
      * The video is in play mode.
      *
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     PLAY = 1,
 
@@ -608,7 +728,8 @@ declare namespace PiPWindow {
      *
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     PAUSE = 0,
 
@@ -617,7 +738,8 @@ declare namespace PiPWindow {
      *
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     OPEN = 1,
 
@@ -626,7 +748,8 @@ declare namespace PiPWindow {
      *
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     CLOSE = 0,
   }
@@ -637,15 +760,17 @@ declare namespace PiPWindow {
    * @enum { number }.
    * @syscap SystemCapability.Window.SessionManager
    * @atomicservice
-   * @since 12
+   * @since arkts {'1.1':'12', '1.2':'20'}
+   * @arkts 1.1&1.2
    */
-  enum PiPControlType {
+  export enum PiPControlType {
     /**
      * Video play/pause control.
      *
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     VIDEO_PLAY_PAUSE = 0,
 
@@ -654,7 +779,8 @@ declare namespace PiPWindow {
      *
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     VIDEO_PREVIOUS = 1,
 
@@ -663,7 +789,8 @@ declare namespace PiPWindow {
      *
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     VIDEO_NEXT = 2,
 
@@ -672,7 +799,8 @@ declare namespace PiPWindow {
      *
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     FAST_FORWARD = 3,
 
@@ -681,7 +809,8 @@ declare namespace PiPWindow {
      *
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     FAST_BACKWARD = 4,
 
@@ -690,7 +819,8 @@ declare namespace PiPWindow {
      *
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     HANG_UP_BUTTON = 5,
 
@@ -699,7 +829,8 @@ declare namespace PiPWindow {
      *
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     MICROPHONE_SWITCH = 6,
 
@@ -708,7 +839,8 @@ declare namespace PiPWindow {
      *
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     CAMERA_SWITCH = 7,
 
@@ -717,7 +849,8 @@ declare namespace PiPWindow {
      *
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     MUTE_SWITCH = 8,
   }
@@ -736,9 +869,10 @@ declare namespace PiPWindow {
    * @typedef { PiPVideoActionEvent | PiPCallActionEvent | PiPMeetingActionEvent | PiPLiveActionEvent }
    * @syscap SystemCapability.Window.SessionManager
    * @atomicservice
-   * @since 12
+   * @since arkts {'1.1':'12', '1.2':'20'}
+   * @arkts 1.1&1.2
    */
-  type PiPActionEventType = PiPVideoActionEvent | PiPCallActionEvent | PiPMeetingActionEvent | PiPLiveActionEvent;
+  export type PiPActionEventType = PiPVideoActionEvent | PiPCallActionEvent | PiPMeetingActionEvent | PiPLiveActionEvent;
 
   /**
    * Describe picture-in-picture video template action event type.
@@ -753,9 +887,10 @@ declare namespace PiPWindow {
    * @typedef { 'playbackStateChanged' | 'nextVideo' | 'previousVideo' | 'fastForward' | 'fastBackward' }
    * @syscap SystemCapability.Window.SessionManager
    * @atomicservice
-   * @since 12
+   * @since arkts {'1.1':'12', '1.2':'20'}
+   * @arkts 1.1&1.2
    */
-  type PiPVideoActionEvent = 'playbackStateChanged' | 'nextVideo' | 'previousVideo' | 'fastForward' | 'fastBackward';
+  export type PiPVideoActionEvent = 'playbackStateChanged' | 'nextVideo' | 'previousVideo' | 'fastForward' | 'fastBackward';
 
   /**
    * Describe picture-in-picture call template action event type.
@@ -770,9 +905,10 @@ declare namespace PiPWindow {
    * @typedef { 'hangUp' | 'micStateChanged' | 'videoStateChanged' | 'voiceStateChanged' }
    * @syscap SystemCapability.Window.SessionManager
    * @atomicservice
-   * @since 12
+   * @since arkts {'1.1':'12', '1.2':'20'}
+   * @arkts 1.1&1.2
    */
-  type PiPCallActionEvent = 'hangUp' | 'micStateChanged' | 'videoStateChanged' | 'voiceStateChanged';
+  export type PiPCallActionEvent = 'hangUp' | 'micStateChanged' | 'videoStateChanged' | 'voiceStateChanged';
 
   /**
    * Describe picture-in-picture meeting template action event type.
@@ -787,9 +923,10 @@ declare namespace PiPWindow {
    * @typedef { 'hangUp' | 'voiceStateChanged' | 'videoStateChanged' | 'micStateChanged' }
    * @syscap SystemCapability.Window.SessionManager
    * @atomicservice
-   * @since 12
+   * @since arkts {'1.1':'12', '1.2':'20'}
+   * @arkts 1.1&1.2
    */
-  type PiPMeetingActionEvent = 'hangUp' | 'voiceStateChanged' | 'videoStateChanged' | 'micStateChanged';
+  export type PiPMeetingActionEvent = 'hangUp' | 'voiceStateChanged' | 'videoStateChanged' | 'micStateChanged';
 
   /**
    * Describe picture-in-picture live template action event type.
@@ -804,9 +941,10 @@ declare namespace PiPWindow {
    * @typedef { 'playbackStateChanged' | 'voiceStateChanged' }
    * @syscap SystemCapability.Window.SessionManager
    * @atomicservice
-   * @since 12
+   * @since arkts {'1.1':'12', '1.2':'20'}
+   * @arkts 1.1&1.2
    */
-  type PiPLiveActionEvent = 'playbackStateChanged' | 'voiceStateChanged';
+  export type PiPLiveActionEvent = 'playbackStateChanged' | 'voiceStateChanged';
 
   /**
    * Describe picture-in-picture control panel action event callback.
@@ -816,10 +954,10 @@ declare namespace PiPWindow {
    * @param { number } [status] - the status of control button
    * @syscap SystemCapability.Window.SessionManager
    * @atomicservice
-   * @since 12
+   * @since arkts {'1.1':'12', '1.2':'20'}
+   * @arkts 1.1&1.2
    */
-  type ControlPanelActionEventCallback = (event: PiPActionEventType, status?: number) => void;
-  type PiPStateChangeCallback = (state: PiPState, reason: string) => void;
+  export type ControlPanelActionEventCallback = (event: PiPActionEventType, status?: number) => void;
 
   /**
    * Describe picture-in-picture control event callback.
@@ -827,16 +965,18 @@ declare namespace PiPWindow {
    * @interface ControlEventParam
    * @syscap SystemCapability.Window.SessionManager
    * @atomicservice
-   * @since 12
+   * @since arkts {'1.1':'12', '1.2':'20'}
+   * @arkts 1.1&1.2
    */
-  interface ControlEventParam {
+  export interface ControlEventParam {
     /**
      * The type of control.
      *
      * @type { PiPControlType }
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     controlType: PiPControlType;
 
@@ -846,7 +986,8 @@ declare namespace PiPWindow {
      * @type { ?PiPControlStatus }
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     status?: PiPControlStatus;
   }
@@ -864,9 +1005,10 @@ declare namespace PiPWindow {
    * @interface PiPController
    * @syscap SystemCapability.Window.SessionManager
    * @atomicservice
-   * @since 12
+   * @since arkts {'1.1':'12', '1.2':'20'}
+   * @arkts 1.1&1.2
    */
-  interface PiPController {
+  export interface PiPController {
 
     /**
      * Start picture-in-picture
@@ -887,7 +1029,8 @@ declare namespace PiPWindow {
      * @throws { BusinessError } 1300015 - Repeated PiP operation.
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     startPiP(): Promise<void>;
 
@@ -908,7 +1051,8 @@ declare namespace PiPWindow {
      * @throws { BusinessError } 1300015 - Repeated PiP operation.
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     stopPiP(): Promise<void>;
 
@@ -923,7 +1067,8 @@ declare namespace PiPWindow {
      * @param { boolean } enable - Enable auto start picture-in-picture when back home
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     setAutoStartEnabled(enable: boolean): void;
 
@@ -944,7 +1089,8 @@ declare namespace PiPWindow {
      *                                                                2. Incorrect parameter types.
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     updateContentSize(width: number, height: number): void;
 
@@ -957,9 +1103,26 @@ declare namespace PiPWindow {
      *                                                                3. Parameter verification failed
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     updatePiPControlStatus(controlType: PiPControlType, status: PiPControlStatus): void;
+
+    /**
+     * Update the node which display the content of PiP window.
+     * @param { typeNode.XComponent } contentNode - The node which display the content of pip window.
+     * @returns { Promise<void> } - The promise returned by the function.
+     * @throws { BusinessError } 401 - Params error. Possible causes: 1. Mandatory parameters are left unspecified.
+     *                                                                2. Incorrect parameter types.
+     *                                                                3. Parameter verification failed.
+     * @throws { BusinessError } 801 - Capability not supported. Failed to call the API due to limited device capabilities.
+     * @throws { BusinessError } 1300014 - PiP internal error.
+     * @syscap SystemCapability.Window.SessionManager
+     * @atomicservice
+     * @since arkts {'1.1':'18', '1.2':'20'}
+     * @arkts 1.1&1.2
+     */
+    updateContentNode(contentNode: typeNode.XComponent): Promise<void>;
 
     /**
      * Set Dashboard control enable status.
@@ -970,9 +1133,22 @@ declare namespace PiPWindow {
      *                                                                3. Parameter verification failed
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
     setPiPControlEnabled(controlType: PiPControlType, enabled: boolean): void;
+
+    /**
+     * Get the info of PiP window.
+     * @returns { Promise<PiPWindowInfo> } - The promise used to return the PIP window info.
+     * @throws { BusinessError } 801 - Capability not supported. Failed to call the API due to limited device capabilities.
+     * @throws { BusinessError } 1300014 - PiP internal error.
+     * @syscap SystemCapability.Window.SessionManager
+     * @atomicservice
+     * @since arkts {'1.1':'15', '1.2':'20'}
+     * @arkts 1.1&1.2
+     */
+     getPiPWindowInfo(): Promise<PiPWindowInfo>;
 
     /**
      * Register picture-in-picture control event listener.
@@ -987,8 +1163,26 @@ declare namespace PiPWindow {
      * @param { function } callback - Used to handle {'stateChange'} command
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
+    on(type: 'stateChange', callback: (state: PiPState, reason: string) => void): void;
+
+    /**
+     * Unregister picture-in-picture lifecycle event listener.
+     * @param { 'stateChange' } type - Used to unregister listener for {'stateChange'} command
+     * @syscap SystemCapability.Window.SessionManager
+     * @since 11
+     */
+    /**
+     * Unregister picture-in-picture lifecycle event listener.
+     * @param { 'stateChange' } type - Used to unregister listener for {'stateChange'} command
+     * @syscap SystemCapability.Window.SessionManager
+     * @atomicservice
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
+     */
+    off(type: 'stateChange'): void;
 
     /**
      * Register picture-in-picture control event listener.
@@ -1004,8 +1198,26 @@ declare namespace PiPWindow {
      * @param { ControlPanelActionEventCallback } callback - Used to handle {'controlPanelActionEvent'} command.
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
+    on(type: 'controlPanelActionEvent', callback: ControlPanelActionEventCallback): void;
+
+    /**
+     * Unregister picture-in-picture lifecycle event listener
+     * @param { 'controlPanelActionEvent' } type - Used to unregister listener for {'controlPanelActionEvent'} command
+     * @syscap SystemCapability.Window.SessionManager
+     * @since 11
+     */
+    /**
+     * Unregister picture-in-picture lifecycle event listener
+     * @param { 'controlPanelActionEvent' } type - Used to unregister listener for {'controlPanelActionEvent'} command
+     * @syscap SystemCapability.Window.SessionManager
+     * @atomicservice
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
+     */
+    off(type: 'controlPanelActionEvent'): void;
 
     /**
      * Register picture-in-picture control event listener.
@@ -1014,10 +1226,10 @@ declare namespace PiPWindow {
      * @param { Callback<ControlEventParam> } callback - Used to handle {'controlEvent'} command.
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
-    on(type: 'controlEvent' | 'stateChange' | 'controlPanelActionEvent', callback: Callback<ControlEventParam> |
-      ControlPanelActionEventCallback | PiPStateChangeCallback) : void;
+    on(type: 'controlEvent', callback: Callback<ControlEventParam>): void;
 
     /**
      * Unregister picture-in-picture control event listener
@@ -1025,37 +1237,60 @@ declare namespace PiPWindow {
      * @param { Callback<ControlEventParam> } callback - Used to handle {'controlEvent'} command.
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'12', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
+    off(type: 'controlEvent', callback?: Callback<ControlEventParam>): void;
 
     /**
-     * Unregister picture-in-picture lifecycle event listener
-     * @param { 'controlPanelActionEvent' } type - Used to unregister listener for {'controlPanelActionEvent'} command
-     * @syscap SystemCapability.Window.SessionManager
-     * @since 11
-     */
-    /**
-     * Unregister picture-in-picture lifecycle event listener
-     * @param { 'controlPanelActionEvent' } type - Used to unregister listener for {'controlPanelActionEvent'} command
+     * Register picture-in-picture window size change event listener
+     *
+     * @param { 'pipWindowSizeChange' } type - The value is fixed at 'pipWindowSizeChange', indicating the picture-in-picture
+     * window size change event.
+     * @param { Callback<PiPWindowSize> } callback - Callback used to return the picture-in-picture window size.
+     * @throws { BusinessError } 401 - Params error. Possible causes: 1. Mandatory parameters are left unspecified.
+     *                                                                2. Incorrect parameter types.
+     *                                                                3. Parameter verification failed.
+     * @throws { BusinessError } 801 - Capability not supported. Failed to call the API due to limited device capabilities.
+     * @throws { BusinessError } 1300014 - PiP internal error.
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'15', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
+    on(type: 'pipWindowSizeChange', callback: Callback<PiPWindowSize>): void;
 
     /**
-     * Unregister picture-in-picture lifecycle event listener.
-     * @param { 'stateChange' } type - Used to unregister listener for {'stateChange'} command
-     * @syscap SystemCapability.Window.SessionManager
-     * @since 11
-     */
-    /**
-     * Unregister picture-in-picture lifecycle event listener.
-     * @param { 'stateChange' } type - Used to unregister listener for {'stateChange'} command
+     * Unregister picture-in-picture window size change event listener
+     *
+     * @param { 'pipWindowSizeChange' } type - The value is fixed at 'pipWindowSizeChange', indicating the picture-in-picture
+     * window size change event.
+     * @param { Callback<PiPWindowSize> } callback - Callback used to return the picture-in-picture window size.
+     * @throws { BusinessError } 401 - Params error. Possible causes: 1. Mandatory parameters are left unspecified.
+     *                                                                2. Incorrect parameter types.
+     *                                                                3. Parameter verification failed.
+     * @throws { BusinessError } 801 - Capability not supported. Failed to call the API due to limited device capabilities.
+     * @throws { BusinessError } 1300014 - PiP internal error.
      * @syscap SystemCapability.Window.SessionManager
      * @atomicservice
-     * @since 12
+     * @since arkts {'1.1':'15', '1.2':'20'}
+     * @arkts 1.1&1.2
      */
-    off(type: 'controlPanelActionEvent' | 'stateChange' | 'controlEvent', callback?: Callback<ControlEventParam>): void;
+    off(type: 'pipWindowSizeChange', callback?: Callback<PiPWindowSize>): void;
+
+    /**
+     * Returns a Boolean value that indicates whether picture-in-picture is supported
+     *
+     * @returns { boolean } - True if picture-in-picture is supported, otherwise false
+     * @throws { BusinessError } 202 - Not System App. Interface caller is not a system app.
+     * @throws { BusinessError } 1300014 - PiP internal error.
+     * @syscap SystemCapability.Window.SessionManager
+     * @systemapi Hide this for inner system use
+     * @since arkts {'1.1':'18', '1.2':'20'}
+     * @arkts 1.1&1.2
+     * @test
+     */
+    isPiPSupported(): boolean;
   }
 }
 
